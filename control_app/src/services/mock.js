@@ -8,9 +8,9 @@
 //   - reusing the previous 2FA code     -> 403 2fa_invalid (codes are single-use)
 //   - any other 6-digit code            -> accepted
 
-import { MOCK_CELLS, mockLedger, mockScorecard, mockArbSummary, analyticsSummary, analyticsTrades, analyticsTradesCsv, mockReturns, mockReturnsFills, mockMyTrades, mockTradeNote } from './mockAnalytics.js';
+import { MOCK_CELLS, mockLedger, mockScorecard, mockArbSummary, analyticsSummary, analyticsTrades, analyticsTradesCsv, mockReturns, mockReturnsFills, mockMyTrades, mockTradeNote, MOCK_SOLD_TICKER } from './mockAnalytics.js';
 import { mockDay } from './mockDay.js';
-import { decorateActivity, resetMockUx, uxRoute } from './mockUx.js';
+import { activityFills, decorateActivity, resetMockUx, uxRoute } from './mockUx.js';
 
 const SERIES = ['KXDEMOA', 'KXDEMOB', 'KXDEMOC', 'KXDEMOD', 'KXDEMOE', 'KXDEMOF'];
 
@@ -536,6 +536,8 @@ function status() {
     pnl_today_tz: 'UTC',
     pnl_today_since: iso(new Date(new Date(now()).setUTCHours(0, 0, 0, 0))),
     recent_passes: recentPasses(),
+    // Markets the bot will not rebuy because the owner sold its contracts there (synthetic).
+    exit_blocked: exitBlocked(),
     // Release handshake + lease (real field names from the API).
     api_version: '2026.10.16-1',
     min_app_version: S.scenario.has('old-app') ? '99.0.0' : '0.1.0',
@@ -544,6 +546,13 @@ function status() {
     last_run_at: iso(S.last_run),
     next_run_at: S.desired === 'running' && !S.kill_switch ? iso(nextDue) : null,
   };
+}
+
+// Scenarios: exit-blocked (several long tickers, for the phone-width checks), exit-old (an older server: no field).
+function exitBlocked() {
+  if (S.scenario.has('exit-old')) return undefined;
+  if (!S.scenario.has('exit-blocked')) return S.mode === 'demo' ? [MOCK_SOLD_TICKER] : [];
+  return [MOCK_SOLD_TICKER, 'KXDEMOA-26OCT14-T83', 'KXMVEDEMOMULTIGAMEEXTENDED-S2026DEMO000000000-DEMO00000000000'];
 }
 
 // Last 12 passes, newest last: mostly ok, one late, one with errors.
@@ -927,7 +936,7 @@ async function route(method, url, headers, body) {
 
   if (method === 'GET' && p === '/api/activity') {
     const limit = Math.min(500, parseInt(q.get('limit') || '100', 10) || 100);
-    return reply(200, { items: decorateActivity(S.journal.slice(0, limit), now(), iso).slice(0, limit) });
+    return reply(200, { items: decorateActivity(S.journal.slice(0, limit), now(), iso).slice(0, limit), fills: activityFills(now(), iso) });
   }
   if (method === 'GET' && p === '/api/history') {
     const days = Math.min(365, parseInt(q.get('days') || '30', 10) || 30);
@@ -969,6 +978,7 @@ async function route(method, url, headers, body) {
     return st === 200 ? replyText(st, body, hdrs) : reply(st, body);
   }
   if (method === 'GET' && p === '/api/analytics/my-trades') {
+    if (S.scenario.has('my-trades-fail')) return reply(500, { detail: 'mock my-trades failure' });
     const [st, data] = mockMyTrades(q);
     return reply(st, data);
   }

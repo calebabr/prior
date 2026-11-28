@@ -23,7 +23,7 @@ const CALIB_KEYS = ['bucket', 'lo', 'hi', 'n', 'markets', 'wins', 'win_rate', 'a
 const TOTAL_KEYS = ['settled_fills', 'contracts', 'cost', 'pnl', 'roi', 'win_rate', 'open_fills', 'max_drawdown'];
 const GROUP_NUM_OR_NULL = ['roi', 'avg_price', 'win_rate', 'win_ci_low', 'win_ci_high', 'edge', 'edge_ci_low', 'edge_ci_high'];
 const TRADE_KEYS = ['fill_id', 'ts', 'ticker', 'series', 'side', 'kind', 'price', 'count', 'fee', 'cost', 'band', 'ttc_hours',
-  'ttc_band', 'cell', 'status', 'result', 'settled_utc', 'pnl', 'fill_quality', 'source', 'strategy'];
+  'ttc_band', 'cell', 'status', 'result', 'settled_utc', 'pnl', 'fill_quality', 'source', 'strategy', 'exit', 'closes'];
 
 function keys(obj, want, where, out, { exact = false } = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
@@ -232,6 +232,25 @@ function checkUi1a(s, out) {
   else if (Array.isArray(s.arb_sets) && s.arb_sets.length > s.arb_sets_total) out.push('arb_sets longer than arb_sets_total');
 }
 
+// Early sales: `exit` on the row whose contracts were sold, `closes` on the fill that sold them (both nullable).
+export function checkExit(e, where, out) {
+  if (e === null) return;
+  if (!keys(e, ['count', 'price', 'ts', 'pnl'], where, out, { exact: true })) return;
+  if (!isNum(e.count) || e.count <= 0) out.push(`${where}.count`);
+  if (!isNum(e.price) || e.price < 0 || e.price > 1) out.push(`${where}.price`);
+  if (!isIso(e.ts)) out.push(`${where}.ts`);
+  if (!isNum(e.pnl)) out.push(`${where}.pnl`);
+}
+
+export function checkCloses(c, where, out) {
+  if (c === null) return;
+  if (!keys(c, ['count', 'side', 'price', 'source'], where, out, { exact: true })) return;
+  if (!isNum(c.count) || c.count <= 0) out.push(`${where}.count`);
+  if (!['yes', 'no'].includes(c.side)) out.push(`${where}.side`);
+  if (!isNum(c.price) || c.price < 0 || c.price > 1) out.push(`${where}.price`);
+  if (!['bot', 'you', 'mixed'].includes(c.source)) out.push(`${where}.source`);
+}
+
 export function checkTrades(b, { limit, offset } = {}) {
   const out = [];
   if (!keys(b, ['total', 'offset', 'limit', 'trades'], 'trades body', out, { exact: true })) return out;
@@ -260,11 +279,19 @@ export function checkTrades(b, { limit, offset } = {}) {
     if (!numOrNull(t.ttc_hours)) out.push(`${w}.ttc_hours`);
     if (t.ttc_band !== null && !isTtc(t.ttc_band)) out.push(`${w}.ttc_band`);
     if (t.cell !== null && !/^\d\.\d{2}-\d\.\d{2}\|\d+-\d+h\|(yes|no)$/.test(t.cell)) out.push(`${w}.cell ${t.cell}`);
-    if (!['settled', 'open'].includes(t.status)) out.push(`${w}.status`);
+    if (!['settled', 'open', 'closed'].includes(t.status)) out.push(`${w}.status`);
+    checkExit(t.exit, `${w}.exit`, out);
+    checkCloses(t.closes, `${w}.closes`, out);
     if (![null, 'win', 'loss'].includes(t.result)) out.push(`${w}.result`);
     if (![null, 'front', 'trade_through'].includes(t.fill_quality)) out.push(`${w}.fill_quality`);
     if (t.status === 'open') {
       if (t.result !== null || t.pnl !== null || t.settled_utc !== null) out.push(`${w} open but has result/pnl/settled`);
+    } else if (t.status === 'closed') {
+      // A sale (no money of its own) or a row sold in full while its market is unsettled.
+      if (t.result !== null) out.push(`${w} closed but has a result`);
+      if (t.exit === null && t.closes === null) out.push(`${w} closed without exit or closes`);
+      if (t.exit === null && t.pnl !== null) out.push(`${w} closing row with pnl`);
+      if (t.exit !== null && (!isNum(t.pnl) || !isIso(t.settled_utc))) out.push(`${w} sold row missing pnl/settled_utc`);
     } else if (!isNum(t.pnl) || !isIso(t.settled_utc) || !['win', 'loss'].includes(t.result)) {
       out.push(`${w} settled but missing pnl/result/settled_utc`);
     }

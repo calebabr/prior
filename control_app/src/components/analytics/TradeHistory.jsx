@@ -6,6 +6,8 @@ import { saveBlob } from '../../utils/download.js';
 import { api } from '../../services/api.js';
 import { dateTime, money, num } from '../../utils/format.js';
 import { bandLabel, cents, parseCell, seriesName, signCls, ttcLabel } from '../../utils/analytics.js';
+import { ExitLine, SaleLines } from '../TradeExit.jsx';
+import { closesOf, openedCount, tradeChips, tradePnl } from '../../utils/exits.js';
 
 export const PAGE = 50;
 export const DEBOUNCE_MS = 300;
@@ -22,6 +24,12 @@ const FIXED = {
 /** Band filter options: the summary's band keys (they follow the installed cells) plus "other". */
 export function bandChoices(bandOptions = []) {
   return [...new Set([...bandOptions.filter(Boolean), 'other'])].map((b) => [b, bandLabel(b)]);
+}
+
+/** The Status filter gains "Closed" only when the server sends the early-sale fields (`exit` on its rows). */
+function statusChoices(trades, picked) {
+  const known = picked === 'closed' || trades.some((t) => 'exit' in t);
+  return known ? [...FIXED.status, ['closed', 'Closed']] : FIXED.status;
 }
 
 function Select({ name, label, value, options, onChange, wide }) {
@@ -46,28 +54,31 @@ function cellText(id) {
 }
 
 function TradeRow({ t }) {
-  const settled = t.status === 'settled';
-  const pill = !settled
-    ? { cls: 'pill-muted', text: 'Open' }
-    : t.result === 'win'
-      ? { cls: 'pill-ok', text: 'Won' }
-      : { cls: 'pill-danger', text: 'Lost' };
+  const pnl = tradePnl(t);
+  const closes = closesOf(t);
   return (
     <li className="trade" data-testid="trade-row">
       <div className="trade-top">
-        <span className="left">
-          <span className={`pill ${pill.cls}`}>{pill.text}</span>
+        <span className="left trade-chips">
+          {tradeChips(t).map((c) => (
+            <span key={c.key} className={`pill pill-${c.tone}`}>
+              {c.text}
+            </span>
+          ))}
           {t.source === 'you' && <Chip tone="accent">You</Chip>}
           <span className="muted small">{dateTime(t.ts)}</span>
         </span>
-        <span className={`trade-pnl ${settled ? signCls(t.pnl) : 'muted'}`}>{settled ? money(t.pnl, { sign: true }) : '—'}</span>
+        <span className={`trade-pnl ${pnl != null ? signCls(pnl) : 'muted'}`}>{pnl != null ? money(pnl, { sign: true }) : '—'}</span>
       </div>
       <div className="mono row-ticker">{t.ticker}</div>
+      <SaleLines row={t} booked={openedCount(t) === 0} />
       <div className="trade-meta">
-        <span>
-          <b>{String(t.side || '').toUpperCase()}</b> @ {cents(t.price)} × {num(t.count)}
-        </span>
-        <span>{money(t.cost)}</span>
+        {!closes && (
+          <span>
+            <b>{String(t.side || '').toUpperCase()}</b> @ {cents(t.price)} × {num(t.count)}
+          </span>
+        )}
+        {(!closes || t.cost > 0) && <span>{money(t.cost)}</span>}
         <span>{t.kind === 'taker' ? 'Taker' : 'Maker'}</span>
         {t.ttc_band && <span>{ttcLabel(t.ttc_band)} to Close</span>}
         {t.fee > 0 && <span>Fee {money(t.fee)}</span>}
@@ -75,6 +86,7 @@ function TradeRow({ t }) {
         {t.fill_quality === 'trade_through' && <span>Traded Through</span>}
         {t.cell && <span>Cell {cellText(t.cell)}</span>}
       </div>
+      <ExitLine row={t} />
     </li>
   );
 }
@@ -182,7 +194,7 @@ export default function TradeHistory({ days, env, mode, source, enabled = true, 
             options={seriesOptions.map((s) => [s, seriesName(s)])} />
           <Select name="side" label="Side" value={filters.side} options={FIXED.side} onChange={setOne} />
           <Select name="kind" label="Maker or Taker" value={filters.kind} options={FIXED.kind} onChange={setOne} />
-          <Select name="status" label="Status" value={filters.status} options={FIXED.status} onChange={setOne} />
+          <Select name="status" label="Status" value={filters.status} options={statusChoices(state.trades, filters.status)} onChange={setOne} />
           <Select name="band" label="Price Band" value={filters.band} options={bandChoices(bandOptions)} onChange={setOne} />
           <Select name="result" label="Result" value={filters.result} options={FIXED.result} onChange={setOne} />
           <Select name="cell" label="Cell" value={filters.cell} wide onChange={setOne}

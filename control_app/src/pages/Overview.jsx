@@ -8,6 +8,7 @@ import RangeSelect from '../components/RangeSelect.jsx';
 import Skeleton from '../components/Skeleton.jsx';
 import Sparkline from '../components/Sparkline.jsx';
 import FillQuality from '../components/FillQuality.jsx';
+import ExitBlocked from '../components/ExitBlocked.jsx';
 import DayCard from '../components/day/DayCard.jsx';
 import AccountCard, { ACCOUNT_POLL_MS } from '../components/AccountCard.jsx';
 import HelpIcon from '../components/HelpIcon.jsx';
@@ -270,6 +271,7 @@ export default function Overview() {
       <BreakerBanner breaker={status && status.breaker} onRestart={onStart} busy={!!busy} />
       <StatusCard ref={cardRef} status={status} busy={busy} onStart={onStart} onRunOnce={onRunOnce} unconfirmed={unconfirmed} failed={!status && !!error} />
       <StatusWidget status={status} cardRef={cardRef} unconfirmed={unconfirmed} />
+      <ExitBlocked tickers={status && status.exit_blocked} />
       {loading && !status && <Loading text="Loading status…" />}
       <ErrorNotice error={error} onRetry={refresh} />
       {stale && updatedAt && <p className="hint">Last update {dateTime(updatedAt)} (could not refresh).</p>}

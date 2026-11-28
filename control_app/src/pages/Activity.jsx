@@ -11,7 +11,9 @@ import { useStatus } from '../context/StatusContext.jsx';
 import { useResource } from '../hooks/useResource.js';
 import { api } from '../services/api.js';
 import { formatMoney } from '../utils/format.js';
-import { EVENT_GROUPS, eventGroupOf, eventLabel, groupByDay, matchesSource, sourceChips } from '../utils/activity.js';
+import { EVENT_GROUPS, eventGroupOf, eventLabel, groupByDay, matchesSource, sourceChips, withSales } from '../utils/activity.js';
+import { SaleLines } from '../components/TradeExit.jsx';
+import { closesOf } from '../utils/exits.js';
 import '../styles/settings.css';
 import CollapsibleList from '../components/CollapsibleList.jsx';
 
@@ -41,7 +43,8 @@ export default function Activity() {
   const { status } = useStatus();
   const [source, setSource] = useState('all');
   const [kind, setKind] = useState('all');
-  const items = useMemo(() => (data && data.items) || [], [data]);
+  // The bot's journal rows, plus the fills that sold contracts (they carry `closes`).
+  const items = useMemo(() => withSales(data, rowTime), [data]);
 
   const srcChips = useMemo(() => sourceChips(strategies), [strategies]);
   const kindChips = useMemo(() => {
@@ -113,18 +116,22 @@ export default function Activity() {
                   <li key={r.row_hash || `${rowTime(r)}-${i}`} className="row-item" data-source={r.source === 'you' ? 'you' : 'bot'}>
                     <div className="row-top">
                       <span className="row-tags">
-                        <span className={`pill pill-event pill-${String(r.event || '').replace(/[^a-z_]/gi, '')}`}>{eventLabel(r.event)}</span>
+                        <span className={`pill pill-event pill-${String(r.event || '').replace(/[^a-z_]/gi, '')}`}>{closesOf(r) ? 'Sale' : eventLabel(r.event)}</span>
                         <SourceBadge row={r} strategies={strategies} />
                       </span>
                       <Time className="muted small" value={rowTime(r)} />
                     </div>
                     {r.ticker && <div className="mono row-ticker">{r.ticker}</div>}
-                    <div className="row-meta num">
-                      {r.side && <span>{String(r.side).toUpperCase()}</span>}
-                      {r.price != null && r.price !== '' && <span>@ {Math.round(Number(r.price) * 100)}¢</span>}
-                      {r.count != null && r.count !== '' && <span>× {Number(r.count).toFixed(2)}</span>}
-                      {r.cost != null && r.cost !== '' && <span>{formatMoney(Number(r.cost))}</span>}
-                    </div>
+                    {closesOf(r) ? (
+                      <SaleLines row={r} booked={false} />
+                    ) : (
+                      <div className="row-meta num">
+                        {r.side && <span>{String(r.side).toUpperCase()}</span>}
+                        {r.price != null && r.price !== '' && <span>@ {Math.round(Number(r.price) * 100)}¢</span>}
+                        {r.count != null && r.count !== '' && <span>× {Number(r.count).toFixed(2)}</span>}
+                        {r.cost != null && r.cost !== '' && <span>{formatMoney(Number(r.cost))}</span>}
+                      </div>
+                    )}
                     {r.note && <div className="muted small">{r.note}</div>}
                     {r.ticker && (
                       <div className="row-links">

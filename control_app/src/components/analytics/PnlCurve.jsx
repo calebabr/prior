@@ -29,16 +29,54 @@ export function curveFor(points, kind = 'all') {
   });
 }
 
+const round2 = (v) => Math.round(v * 100) / 100;
+
+/** The day's own P&L of each point: its `pnl`, else the step in `cum_pnl`. */
+function daily(points) {
+  let prev = 0;
+  return (Array.isArray(points) ? points : []).map((p) => {
+    const cum = isNum(p.cum_pnl) ? p.cum_pnl : prev;
+    const pnl = isNum(p.pnl) ? p.pnl : cum - prev;
+    prev = cum;
+    return { date: p.date, pnl };
+  });
+}
+
+/**
+ * Add daily curves by date into one, with its own running total and drawdown. `dates` only widens the date axis
+ * (those days count as zero), so a sparse curve sits on the same days as the others.
+ */
+export function sumCurves(curves, dates = []) {
+  const byDate = new Map();
+  for (const d of dates) byDate.set(d, 0);
+  for (const c of curves) for (const p of daily(c)) byDate.set(p.date, (byDate.get(p.date) || 0) + p.pnl);
+  let cum = 0;
+  let peak = 0;
+  return [...byDate.keys()].sort().map((date) => {
+    const pnl = round2(byDate.get(date));
+    cum = round2(cum + pnl);
+    peak = Math.max(peak, cum);
+    return { date, pnl, cum_pnl: cum, drawdown: round2(cum - peak) };
+  });
+}
+
 /**
  * Cumulative P&L (top) with the drawdown "underwater" strip beneath it.
  * Hand-rolled SVG; drag or hover to read a day, otherwise the readout shows the latest day.
  */
-export default function PnlCurve({ points, kind = 'all' }) {
+export default function PnlCurve({ points, kind = 'all', who = '' }) {
   const data = useMemo(() => curveFor(points, kind), [points, kind]);
   const [idx, setIdx] = useState(null);
   const svgRef = useRef(null);
 
-  if (data.length < 2) return <p className="muted small">Not enough settled days for a chart yet.</p>;
+  if (data.length < 2) {
+    return (
+      <p className="muted small">
+        {data.length === 1 && `${money(data[0].cum, { sign: true })} on ${shortDate(data[0].date)}. `}
+        Not enough settled days for a chart yet.
+      </p>
+    );
+  }
 
   const cums = data.map((d) => d.cum);
   const hi = Math.max(0, ...cums);
@@ -57,7 +95,7 @@ export default function PnlCurve({ points, kind = 'all' }) {
     ` L${x(data.length - 1).toFixed(1)},0 Z`;
   const maxDdIdx = data.findIndex((d) => d.dd === minDd);
 
-  const shown = idx == null ? data.length - 1 : idx;
+  const shown = idx == null || idx >= data.length ? data.length - 1 : idx;
   const cur = data[shown];
   const last = data[data.length - 1];
 
@@ -80,7 +118,7 @@ export default function PnlCurve({ points, kind = 'all' }) {
   const sizer = longestLabel([...yTicks, ...ddTicks]);
 
   const label =
-    `Cumulative P&L in dollars by date, from ${shortDate(data[0].date)} to ${shortDate(last.date)}: ${money(last.cum, { sign: true })}. ` +
+    `${who ? `${who}. ` : ''}Cumulative P&L in dollars by date, from ${shortDate(data[0].date)} to ${shortDate(last.date)}: ${money(last.cum, { sign: true })}. ` +
     `Largest drawdown ${money(minDd)}. Scale ${money(lo, { sign: true })} to ${money(hi, { sign: true })}.`;
 
   return (

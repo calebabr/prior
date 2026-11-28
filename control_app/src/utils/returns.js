@@ -43,9 +43,25 @@ export function periodTitle(period, granularity) {
   return `${base} so far`;
 }
 
-/** Positive and negative stacks of a period, for the bar geometry. */
+/** Your own realized P&L in a period (0 when the server sent none). */
+export function youPnl(period) {
+  const v = period && period.you && period.you.realized_pnl;
+  return isNum(v) ? v : 0;
+}
+
+/** True when something of yours was settled or sold in the period. */
+export function hasYou(period) {
+  return youPnl(period) !== 0 || !!(period && period.you && period.you.settled_fills > 0);
+}
+
+/** True when the period has anything to show: a bot settlement, a bot sale, or something of yours. */
+export function hasActivity(period) {
+  return !!(period && (period.settled_fills > 0 || (isNum(period.realized_pnl) && period.realized_pnl !== 0) || hasYou(period)));
+}
+
+/** Positive and negative stacks of a period (bot strategies, then your segment), for the bar geometry. */
 export function stacks(period) {
-  const vals = Object.values((period && period.by_strategy) || {}).filter(isNum);
+  const vals = [...Object.values((period && period.by_strategy) || {}), youPnl(period)].filter(isNum);
   return { pos: vals.filter((v) => v > 0).reduce((a, b) => a + b, 0), neg: vals.filter((v) => v < 0).reduce((a, b) => a + b, 0) };
 }
 
@@ -69,13 +85,21 @@ export function isSmall(period, threshold = SMALL_SAMPLE_DEFAULT) {
   return period.settled_fills > 0 && period.settled_fills < threshold;
 }
 
-/** One sentence per bar: the aria-label and the table's row summary. */
-export function barLabel(period, granularity) {
+/** "3 settled fills", or what stands in for them when no bot fill settled. */
+export function fillsText(period) {
+  if (period.settled_fills) return `${period.settled_fills} settled fill${period.settled_fills === 1 ? '' : 's'}`;
+  if (isNum(period.realized_pnl) && period.realized_pnl !== 0) return 'no settled bot fills';
+  return hasYou(period) ? 'no bot settlements' : 'no settlements';
+}
+
+/** One sentence per bar: the aria-label and the table's row summary. `withYou` adds your figure. */
+export function barLabel(period, granularity, withYou = false) {
   const bits = [
-    `${periodTitle(period, granularity)}: ${formatMoney(period.realized_pnl, { sign: true })}`,
-    isNum(period.return_rate) ? formatPeriodReturn(period.return_rate) : 'return not available',
-    period.settled_fills ? `${period.settled_fills} settled fill${period.settled_fills === 1 ? '' : 's'}` : 'no settlements',
+    `${periodTitle(period, granularity)}: ${formatMoney(period.realized_pnl, { sign: true })}${withYou ? ' bot' : ''}`,
+    isNum(period.return_rate) ? `${formatPeriodReturn(period.return_rate)}${withYou ? ' bot only' : ''}` : 'return not available',
+    fillsText(period),
   ];
+  if (withYou) bits.push(`you ${formatMoney(youPnl(period), { sign: true })}`);
   if (isSmall(period)) bits.push('small sample');
   return bits.join(', ');
 }

@@ -8,6 +8,8 @@ import { formatMoney, formatPct, formatTime, num, titleCase } from '../../utils/
 import { kalshiMarketUrl } from '../../utils/kalshi.js';
 import { cents, isNum, rate, signCls } from '../../utils/analytics.js';
 import CollapsibleList from '../CollapsibleList.jsx';
+import { ExitLine, SaleLines } from '../TradeExit.jsx';
+import { closesOf, openedCount, tradeChips, tradePnl } from '../../utils/exits.js';
 
 /** "This Month", "This Week" or "Last 90 Days" for the selected window. */
 export function periodLabel(days) {
@@ -124,25 +126,32 @@ export function NoteEditor({ trade, onSaved }) {
 }
 
 function TradeRow({ t, onSaved }) {
-  const settled = t.status === 'settled';
-  const chip = !settled ? { tone: 'muted', text: 'Open' } : t.result === 'win' ? { tone: 'ok', text: 'Won' } : { tone: 'danger', text: 'Lost' };
+  const pnl = tradePnl(t);
+  const closes = closesOf(t);
   const url = kalshiMarketUrl(t.ticker);
   return (
     <li className="mt-trade" data-testid="my-trade-row">
       <div className="mt-trade-top">
-        <span className="left">
-          <Chip tone={chip.tone}>{chip.text}</Chip>
+        <span className="left trade-chips">
+          {tradeChips(t).map((c) => (
+            <Chip key={c.key} tone={c.tone}>
+              {c.text}
+            </Chip>
+          ))}
           <Chip tone="accent">You</Chip>
         </span>
-        <span className={`trade-pnl ${settled ? signCls(t.pnl) : 'muted'}`}>{settled ? formatMoney(t.pnl, { sign: true }) : '—'}</span>
+        <span className={`trade-pnl ${pnl != null ? signCls(pnl) : 'muted'}`}>{pnl != null ? formatMoney(pnl, { sign: true }) : '—'}</span>
       </div>
       <div className="mt-title">{t.title || t.ticker}</div>
+      <SaleLines row={t} booked={openedCount(t) === 0} />
       <div className="trade-meta">
         <span className="mono">{t.ticker}</span>
-        <span>
-          <b>{String(t.side || '').toUpperCase()}</b> @ {cents(t.price)} × {num(t.count)}
-        </span>
-        <span>{formatMoney(t.cost)}</span>
+        {!closes && (
+          <span>
+            <b>{String(t.side || '').toUpperCase()}</b> @ {cents(t.price)} × {num(t.count)}
+          </span>
+        )}
+        {(!closes || t.cost > 0) && <span>{formatMoney(t.cost)}</span>}
         <span>{formatTime(t.ts, { withDate: true })}</span>
         {url && (
           <a href={url} target="_blank" rel="noopener noreferrer">
@@ -150,6 +159,7 @@ function TradeRow({ t, onSaved }) {
           </a>
         )}
       </div>
+      <ExitLine row={t} />
       <NoteEditor trade={t} onSaved={onSaved} />
     </li>
   );

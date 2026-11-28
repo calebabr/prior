@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, Iterable
 
 from .. import cpuyield as cy
+from . import analytics as an
 from . import arbsets
 from ..db import schemas
 from . import pnl as pnlsvc
@@ -59,8 +60,12 @@ def _add(b: dict, r: dict) -> None:
     b["cost"] += r["_cost"]
     b["fees"] += float(r.get("fee") or 0)
     if r["_settled"] is None:
-        b["open_fills"] += 1
-        b["open_cost"] += r["_cost"]
+        # money: contracts the owner sold early are no longer open (services/exits.py); without an exit this is the
+        # row's whole cost, as before
+        oc = r.get("_open_cost", r["_cost"])
+        if oc > 1e-9 or not r.get("_pub"):
+            b["open_fills"] += 1
+        b["open_cost"] += oc
     else:
         b["settled_fills"] += 1
         b["settled_cost"] += r["_cost"]
@@ -251,23 +256,33 @@ def build(rows: list[dict], sets: list[dict], *, zone: tzinfo, tzname: str, sinc
         g = _group(r)
         _add(overall.setdefault(g, _blank()), r)
         _add(daily.setdefault((r["_ts"].astimezone(zone).date().isoformat(), g), _blank()), r)
-    for r in all_rows if all_rows is not None else rows:
+    # money (services/exits.py): settlement-date tables book each booking at its own time; contracts the owner sold
+    # early count at the sale, on the row that held them, and only the rest at settlement. A row counts once per
+    # (day, strategy); one whose booking there is only an early exit counts in `exits`, not in wins / losses.
+    blank = {"settled_fills": 0, "wins": 0, "losses": 0, "exits": 0, "realized_pnl": 0.0}
+    marks: dict[tuple, list] = {}                 # (table, key, row) -> [table, key, row, has a settlement booking]
+    for e in an.bookings_in(all_rows if all_rows is not None else rows, since, now):
         cy.checkpoint()
-        if r["_settled"] is not None and r["_settled"] <= now and r["_settled"] >= since \
-                and (until is None or r["_settled"] < until):
-            b = by_settle.setdefault((r["_settled"].astimezone(zone).date().isoformat(), _group(r)),
-                                     {"settled_fills": 0, "wins": 0, "losses": 0, "realized_pnl": 0.0})
-            b["settled_fills"] += 1
+        if until is not None and e["_settled"] >= until:
+            continue
+        r = e["_row"]
+        g = _group(r)
+        day = e["_settled"].astimezone(zone).date().isoformat()
+        for name, tbl, key in (("d", by_settle, (day, g)), ("s", by_strategy_settled, g)):
+            tbl.setdefault(key, dict(blank))["realized_pnl"] += e["_pnl"]
+            m = marks.setdefault((name, key, id(r)), [tbl, key, r, False])
+            m[3] = m[3] or e["_kind"] == "settle"
+    for tbl, key, r, settled_here in marks.values():
+        cy.checkpoint()
+        b = tbl[key]
+        b["settled_fills"] += 1
+        if settled_here:
             b["wins" if r.get("result") == "win" else "losses"] += 1
-            b["realized_pnl"] += r["_pnl"]
-            g = _group(r)
-            sb = by_strategy_settled.setdefault(g, {"settled_fills": 0, "wins": 0, "losses": 0, "realized_pnl": 0.0})
-            sb["settled_fills"] += 1
-            sb["wins" if r.get("result") == "win" else "losses"] += 1
-            sb["realized_pnl"] += r["_pnl"]
+        else:
+            b["exits"] += 1
     for g in ("maker", "arb"):
-        by_strategy_settled.setdefault(g, {"settled_fills": 0, "wins": 0, "losses": 0, "realized_pnl": 0.0})
-    settled_total = {"settled_fills": 0, "wins": 0, "losses": 0, "realized_pnl": 0.0}
+        by_strategy_settled.setdefault(g, dict(blank))
+    settled_total = dict(blank)
     for v in by_strategy_settled.values():
         for k in settled_total:
             settled_total[k] += v[k]

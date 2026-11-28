@@ -599,7 +599,7 @@ export function analyticsSummary(q, { mode = 'demo', nowMs = Date.now() } = {}) 
 const ENUMS = {
   side: ['yes', 'no'],
   kind: ['maker', 'taker'],
-  status: ['settled', 'open'],
+  status: ['settled', 'open', 'closed'],
   result: ['win', 'loss'],
   band: A_BANDS,
   source: ['bot', 'you', 'all'],
@@ -664,7 +664,7 @@ export function analyticsTrades(q, { mode = 'demo', nowMs = Date.now() } = {}) {
   // Y1/Y5: bot-only by default; source=all adds manual trades, source=you shows only those.
   const source = want('source') || 'bot';
   const manual = source === 'bot' ? [] : mockManualTradeRows(nowMs).filter((f) => f.tsMs >= since);
-  const botRows = source === 'you' ? [] : data(nowMs).fills.map((f) => ({ ...f, source: 'bot', strategy: f.kind === 'taker' ? 'arb' : 'maker' }));
+  const botRows = source === 'you' ? [] : [...data(nowMs).fills, mockSoldBotRow(nowMs)].map((f) => ({ ...f, source: 'bot', strategy: f.kind === 'taker' ? 'arb' : 'maker' }));
   const rows = [...botRows, ...manual].sort((a, b) => b.tsMs - a.tsMs).filter((f) =>
     (f.source === 'you' || inEnv(env)(f)) &&
     f.tsMs >= since &&
@@ -680,6 +680,7 @@ export function analyticsTrades(q, { mode = 'demo', nowMs = Date.now() } = {}) {
     price: f.price, count: f.count, fee: f.fee, cost: f.cost, band: f.band, ttc_hours: f.ttc_hours,
     ttc_band: f.ttc_band, cell: f.cell, status: f.status, result: f.result, settled_utc: f.settled_utc,
     pnl: f.pnl, fill_quality: f.fill_quality, source: f.source, strategy: f.strategy,
+    exit: f.exit || null, closes: f.closes || null,
     ...(f.source === 'you' ? { title: f.title, note: f.note } : {}),
   }));
   return [200, { total: rows.length, offset, limit, trades: page }];
@@ -705,8 +706,63 @@ const MY_SPEC = [
 const MY_NOTES = new Map([['my-003', 'Fed hunch after the speech']]);
 let MY_CACHE = null;
 
+// Early sales (synthetic). Selling side S at p is recorded as gaining the other side at 1 - p.
+//  - the bot's 10 NO at 90 cents, sold by the owner at 30 cents (market still unsettled): -6.00 less the 0.10 fee;
+//  - the owner's 10 YES at 40 cents, 4 of them sold at 55 cents, the other 6 settled as a win.
+export const MOCK_SOLD_TICKER = 'KXDEMOB-26OCT14-B70.5';
+const MY_HELD_TICKER = 'KXDEMOA-26OCT05-T83';
+const soldBotAt = (nowMs) => nowMs - 3 * DAY - 5 * HOUR;
+
+function exitRow(over) {
+  return {
+    series: over.ticker.split('-')[0], kind: 'maker', fee: 0, cost: 0, result: null, settled_utc: null, pnl: null,
+    band: priceBand(over.price), ttc_hours: null, ttc_band: null, cell: null, fill_quality: null, exit: null, closes: null, ...over,
+    ts: iso(over.tsMs),
+  };
+}
+
+function mockSoldBotRow(nowMs) {
+  const sold = soldBotAt(nowMs);
+  return exitRow({
+    fill_id: 'bot-sold-001', tsMs: sold - 6 * HOUR, ticker: MOCK_SOLD_TICKER, side: 'no', price: 0.9, count: 10, cost: 9,
+    env: 'demo', status: 'closed', settled_utc: iso(sold), pnl: -6.1, exit: { count: 10, price: 0.3, ts: iso(sold), pnl: -6.1 },
+  });
+}
+
+function myExitRows(nowMs) {
+  const mine = { source: 'you', strategy: null };
+  const partSold = nowMs - 12 * DAY;
+  return [
+    exitRow({
+      ...mine, fill_id: 'my-sale-b', tsMs: soldBotAt(nowMs), ticker: MOCK_SOLD_TICKER, title: 'Demo B 70 to 71', side: 'yes', price: 0.7,
+      count: 10, fee: 0.1, status: 'closed', closes: { count: 10, side: 'no', price: 0.3, source: 'bot' },
+    }),
+    exitRow({
+      ...mine, fill_id: 'my-sale-a', tsMs: partSold, ticker: MY_HELD_TICKER, title: 'Demo A above 83', side: 'no', price: 0.45,
+      count: 4, fee: 0.04, status: 'closed', closes: { count: 4, side: 'yes', price: 0.55, source: 'you' },
+    }),
+    exitRow({
+      ...mine, fill_id: 'my-held-a', tsMs: partSold - DAY, ticker: MY_HELD_TICKER, title: 'Demo A above 83', side: 'yes', price: 0.4,
+      count: 10, cost: 4, status: 'settled', result: 'win', settled_utc: iso(partSold + 2 * DAY), pnl: 4.16,
+      exit: { count: 4, price: 0.55, ts: iso(partSold), pnl: 0.56 },
+    }),
+  ];
+}
+
+/** Realized money of your rows by the time it was booked: an early sale on its day, the rest at settlement. */
+function bookings(rows) {
+  const out = [];
+  for (const r of rows) {
+    if (r.pnl == null) continue;
+    const sold = r.exit && r.status === 'settled' ? r.exit : null;
+    if (sold) out.push({ ms: Date.parse(sold.ts), pnl: sold.pnl });
+    out.push({ ms: Date.parse(r.settled_utc), pnl: sold ? r.pnl - sold.pnl : r.pnl });
+  }
+  return out.sort((a, b) => a.ms - b.ms);
+}
+
 function myRows(nowMs) {
-  if (!MY_CACHE || nowMs - MY_CACHE.at > HOUR) {
+  if (!MY_CACHE || Math.abs(nowMs - MY_CACHE.at) > HOUR) {
     const rows = MY_SPEC.map(([ago, tk, title, side, price, count, result], i) => {
       const tsMs = nowMs - ago * DAY - 3 * HOUR;
       const settled = result != null;
@@ -717,31 +773,54 @@ function myRows(nowMs) {
         ts: iso(tsMs), tsMs, ticker: tk, title, series: tk.split('-')[0], side, kind: 'maker', price, count,
         fee: 0, cost, status: settled ? 'settled' : 'open', result,
         settled_utc: settled ? iso(tsMs + 2 * DAY) : null, pnl, source: 'you', strategy: null, band: priceBand(price),
-        cell: null, fill_quality: null,
+        cell: null, fill_quality: null, exit: null, closes: null,
       };
     });
+    rows.push(...myExitRows(nowMs));
+    rows.sort((a, b) => b.tsMs - a.tsMs);
     MY_CACHE = { at: nowMs, rows };
   }
   return MY_CACHE.rows;
 }
 
 function totalsOf(rows, open) {
-  const s = rows.filter((r) => r.status === 'settled');
+  const s = rows.filter((r) => r.pnl != null);
+  const held = s.filter((r) => r.result != null);
   const cost = s.reduce((a, r) => a + r.cost, 0);
   const pnl = s.reduce((a, r) => a + r.pnl, 0);
   let peak = 0;
   let cum = 0;
   let dd = 0;
-  for (const r of [...s].sort((a, b) => a.tsMs - b.tsMs)) {
-    cum += r.pnl;
+  for (const b of bookings(s)) {
+    cum += b.pnl;
     peak = Math.max(peak, cum);
     dd = Math.min(dd, cum - peak);
   }
   return {
     settled_fills: s.length, contracts: s.reduce((a, r) => a + r.count, 0), cost: r2(cost), pnl: r2(pnl),
-    roi: cost ? r4(pnl / cost) : null, win_rate: s.length ? r4(s.filter((r) => r.result === 'win').length / s.length) : null,
+    roi: cost ? r4(pnl / cost) : null, win_rate: held.length ? r4(held.filter((r) => r.result === 'win').length / held.length) : null,
     open_fills: open, max_drawdown: r2(dd),
   };
+}
+
+/** One point per day of the window (empty when nothing was booked), like the server's curve. */
+function dailyCurve(rows, lo, nowMs) {
+  const booked = bookings(rows);
+  if (!booked.length) return [];
+  const byDay = new Map();
+  for (const b of booked) byDay.set(dateKey(b.ms), (byDay.get(dateKey(b.ms)) || 0) + b.pnl);
+  const out = [];
+  let cum = 0;
+  let peak = 0;
+  for (let t = lo; t <= nowMs + 1; t += DAY) {
+    const date = dateKey(t);
+    if (out.length && out[out.length - 1].date === date) continue;
+    const pnl = r2(byDay.get(date) || 0);
+    cum = r2(cum + pnl);
+    peak = Math.max(peak, cum);
+    out.push({ date, pnl, cum_pnl: cum, drawdown: r2(cum - peak) });
+  }
+  return out;
 }
 
 export function mockMyTrades(q, { nowMs = Date.now(), botPnl = 16.4 } = {}) {
@@ -751,15 +830,6 @@ export function mockMyTrades(q, { nowMs = Date.now(), botPnl = 16.4 } = {}) {
   const rows = myRows(nowMs).filter((r) => r.tsMs >= lo);
   const limit = q.get('limit') == null ? 100 : Number(q.get('limit'));
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) return [422, { detail: ['limit must be 1-200'] }];
-  const settled = rows.filter((r) => r.status === 'settled').sort((a, b) => a.tsMs - b.tsMs);
-  let cum = 0;
-  let peak = 0;
-  const byDay = new Map();
-  for (const r of settled) {
-    cum = r2(cum + r.pnl);
-    peak = Math.max(peak, cum);
-    byDay.set(dateKey(r.tsMs + 2 * DAY), { date: dateKey(r.tsMs + 2 * DAY), pnl: r2((byDay.get(dateKey(r.tsMs + 2 * DAY)) || { pnl: 0 }).pnl + r.pnl), cum_pnl: cum, drawdown: r2(cum - peak) });
-  }
   const trades = rows.slice(0, limit).map((r) => {
     const { tsMs, ...pub } = r; // eslint-disable-line no-unused-vars
     return { ...pub, note: MY_NOTES.get(r.fill_id) || null };
@@ -768,7 +838,7 @@ export function mockMyTrades(q, { nowMs = Date.now(), botPnl = 16.4 } = {}) {
     env: envOf(q, 'demo'), days, generated_utc: iso(nowMs),
     totals: totalsOf(rows, rows.filter((r) => r.status === 'open').length),
     bot: { settled_fills: 140, contracts: 900, cost: 820, pnl: botPnl, roi: r4(botPnl / 820), win_rate: 0.63, open_fills: 12, max_drawdown: -4.1 },
-    pnl_curve: [...byDay.values()], trades, total_trades: rows.length,
+    pnl_curve: dailyCurve(rows, lo, nowMs), trades, total_trades: rows.length,
   }];
 }
 
@@ -885,6 +955,15 @@ export function mockReturns(q, { mode = 'demo', nowMs = Date.now() } = {}) {
     }
   }
   const scale = granularity === 'day' ? 1 : granularity === 'week' ? 5 : 20;
+  const mineRows = myRows(nowMs);
+  const mineBooked = bookings(mineRows);
+  const yoursIn = (from, to) => {
+    const inside = (ms) => retIso(new Date(ms)) >= from && retIso(new Date(ms)) <= to;
+    return {
+      settled_fills: mineRows.filter((r) => r.status === 'settled' && inside(Date.parse(r.settled_utc))).length,
+      realized_pnl: r2(mineBooked.filter((b) => inside(b.ms)).reduce((a, b) => a + b.pnl, 0)),
+    };
+  };
   let totalPnl = 0;
   let totalFills = 0;
   const periods = spans.map(([s, e], i) => {
@@ -919,7 +998,7 @@ export function mockReturns(q, { mode = 'demo', nowMs = Date.now() } = {}) {
       return_reason: 'ok',
       flows_in_period: { count: 0, net: 0, deposits: 0, withdrawals: 0 },
       equity_change: pnl,
-      you: { settled_fills: 0, realized_pnl: 0 },
+      you: yoursIn(retIso(s), retIso(e)),
       small_sample: fills > 0 && fills < 5,
       empty: fills === 0,
     };

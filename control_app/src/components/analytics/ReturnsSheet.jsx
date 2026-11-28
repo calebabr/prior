@@ -41,7 +41,7 @@ export default function ReturnsSheet({ period, granularity, days, env, onClose }
           <b className={signCls(period.realized_pnl)}>{formatMoney(period.realized_pnl, { sign: true })}</b>{' '}
           {isNum(period.return_rate) ? (
             <span>
-              {formatPeriodReturn(period.return_rate)} on {formatMoney(period.base)} base
+              {formatPeriodReturn(period.return_rate)} on {formatMoney(period.base)} base, bot only
             </span>
           ) : (
             <span className="muted" title={reasonText(period)}>

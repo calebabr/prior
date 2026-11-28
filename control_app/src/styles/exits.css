@@ -1,0 +1,20 @@
+/* Early sales: sale lines on trade rows and the "Not rebuying" line on Home. Theme tokens only. */
+
+.sale { margin-top: 4px; }
+.sale-line { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sale-sub { margin: 2px 0 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
+.sale-sub .num { white-space: nowrap; }
+.trade-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+.trade-top .left.trade-chips, .mt-trade-top .left.trade-chips { flex-wrap: wrap; gap: 4px 6px; }
+
+.exit-blocked { margin: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+.exit-blocked summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: var(--tap-lg, 44px);
+  cursor: pointer; font-size: 0.875rem; list-style: none; overflow-wrap: anywhere;
+}
+.exit-blocked summary::-webkit-details-marker { display: none; }
+.exit-blocked summary::after { content: 'Show'; flex: 0 0 auto; color: var(--accent); font-size: 0.8125rem; }
+.exit-blocked[open] summary::after { content: 'Hide'; }
+.exit-blocked ul { list-style: none; margin: 0; padding: 0; }
+.exit-blocked li { padding: 4px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.exit-blocked p { margin: 6px 0 8px; }

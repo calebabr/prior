@@ -7,7 +7,7 @@ import { ErrorNotice, Loading, StaleNotice } from '../components/Notices.jsx';
 import WinRateByStrategy from '../components/analytics/WinRateByStrategy.jsx';
 import LedgerView from '../components/analytics/LedgerView.jsx';
 import ScorecardView from '../components/analytics/ScorecardView.jsx';
-import PnlCurve from '../components/analytics/PnlCurve.jsx';
+import PnlChartCard, { youCurveOf } from '../components/analytics/PnlChartCard.jsx';
 import ReturnsCard from '../components/analytics/ReturnsCard.jsx';
 import EdgeBreakdown from '../components/analytics/EdgeBreakdown.jsx';
 import FillQualityTrend from '../components/analytics/FillQualityTrend.jsx';
@@ -36,7 +36,8 @@ import '../styles/analytics.css';
 //   GET /api/analytics/trades?days&env&source&...                                                        (bot only by default)
 //   GET /api/analytics/my-trades?days&env -> the owner's manual trades beside the bot (Y5)
 // Tabs: Summary, Edge, Execution, Trades. Manual trades never enter a bot statistic; "Bot + You" only adds
-// the combined line and the manual rows in the trade list.
+// the combined line and the manual rows in the trade list. The P&L chart and the return bars show your trades
+// in their own tab and segment.
 
 export const TABS = [
   { key: 'summary', label: 'Summary' },
@@ -50,12 +51,6 @@ export const TABS = [
 // The summary honours a rolling `days` window only (no `period=current`), so the shared RangeSelect gets the
 // four day windows. It has no `strategy` filter either, so there is no strategy chip on this page.
 const RANGE_CHOICES = DAY_OPTIONS.map((d) => ({ id: String(d), label: `${d} days` }));
-
-const KINDS = [
-  { key: 'all', label: 'All' },
-  { key: 'maker', label: 'Maker' },
-  { key: 'taker', label: 'Taker' },
-];
 
 function cap(s) {
   return s ? s.charAt(0).toUpperCase() + s.slice(1) : '';
@@ -99,8 +94,10 @@ function Totals({ t, pooled = true }) {
 }
 
 function SummaryTab({ s, totals, empty, curve, hasSplit, my, view, days, env, onUseDays }) {
-  const [kind, setKind] = useState('all');
-  const combined = view === 'combined' && my.data && totals;
+  const mine = my.current; // your trades, only when they belong to the selected window
+  const combined = view === 'combined' && mine && totals;
+  // The chart also shows when only your trades settled in this window.
+  const showCurve = !empty || curve.length > 0 || !!youCurveOf(my)?.length;
   return (
     <>
       {!empty && <EdgeHolding summary={s} />}
@@ -120,50 +117,20 @@ function SummaryTab({ s, totals, empty, curve, hasSplit, my, view, days, env, on
             why={totals.open_fills ? `${num(totals.open_fills)} ${totals.open_fills === 1 ? 'fill is' : 'fills are'} still waiting to settle.` : 'Fills settle after their market closes.'}
           />
         )}
-        {my.data && <BotVsYou bot={my.data.bot || totals} you={my.data.totals} days={days} />}
+        {mine && <BotVsYou bot={mine.bot || totals} you={mine.totals} days={days} />}
         {combined && (
           <p className="bvy" data-testid="combined-line">
             <span>
               Bot + You{' '}
-              <b className={signCls(totals.pnl + (my.data.totals.pnl || 0))}>
-                {formatMoney(totals.pnl + (my.data.totals.pnl || 0), { sign: true })}
+              <b className={signCls(totals.pnl + (mine.totals.pnl || 0))}>
+                {formatMoney(totals.pnl + (mine.totals.pnl || 0), { sign: true })}
               </b>
             </span>
             <span className="muted">{periodLabel(days)}</span>
           </p>
         )}
       </Card>
-      {!empty && (
-        <Card
-          title={
-            <>
-              Cumulative P&amp;L
-              <HelpIcon term="pnl" />
-            </>
-          }
-        >
-          <div className="segmented seg-3 compact" role="group" aria-label="Fills to include">
-            {KINDS.map((k) => (
-              <button
-                key={k.key}
-                type="button"
-                className={kind === k.key ? 'active' : ''}
-                aria-pressed={kind === k.key}
-                disabled={k.key !== 'all' && !hasSplit}
-                onClick={() => setKind(k.key)}
-              >
-                {k.label}
-              </button>
-            ))}
-          </div>
-          <PnlCurve points={curve} kind={hasSplit ? kind : 'all'} />
-          <PnlScope id="analytics" ctx={{ tz: s.tz_used }} />
-          <p className="hint">
-            Maker = resting bids that got filled; taker = arbitrage legs
-            <HelpIcon term="maker-taker" />.
-          </p>
-        </Card>
-      )}
+      {showCurve && <PnlChartCard botCurve={curve} hasSplit={hasSplit} my={my} tz={s.tz_used} />}
       <ReturnsCard days={days} env={env} onUseDays={onUseDays} />
     </>
   );

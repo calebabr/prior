@@ -254,31 +254,44 @@ def _bucket() -> dict:
             "settled_cost": 0.0, "pnl": 0.0, "open_fills": 0, "open_at_risk": 0.0}
 
 
-def _add(b: dict, *, count: float, cost: float, fee: float, pnl: float | None, win: bool) -> None:
+def _add(b: dict, *, count: float, cost: float, fee: float, pnl: float | None, win: bool,
+         booked: tuple[float, float] | None | str = "held", open_cost: float | None = None) -> None:
+    """`pnl` = the held-to-settlement P&L (None while unsettled): it drives settled / wins (research counts).
+    `booked` = (money P&L, cost of the booked contracts) from services/exits.py, None when nothing is booked yet
+    (a closing fill whose contracts all went into an exit books nothing); omitted = the held P&L, as before;
+    `open_cost` = cost of the contracts still held (not settled, not sold early). Without an early exit both equal
+    today's figures, so the money lines only move for contracts the owner sold."""
     b["fills"] += 1
     b["contracts"] += count
     b["money_spent"] += cost
     b["fees"] += fee
+    if booked == "held":
+        booked = (pnl, cost) if pnl is not None else None
+    if open_cost is None:
+        open_cost = cost if pnl is None else 0.0
     if pnl is None:
-        b["open_fills"] += 1
-        b["open_at_risk"] += cost
+        b["open_fills"] += int(open_cost > 1e-9 or booked is None)
+        b["open_at_risk"] += open_cost
     else:
         b["settled"] += 1
         b["wins"] += int(win)
-        b["settled_cost"] += cost
-        b["pnl"] += pnl
+    if booked is not None:
+        b["booked"] = b.get("booked", 0) + 1
+        b["settled_cost"] += booked[1]
+        b["pnl"] += booked[0]
 
 
 def _finish(b: dict) -> dict:
     """Rounded public figures for one bucket, with the return-on-money-spent lines."""
     n = b["settled"]
+    has = bool(n or b.get("booked"))              # money: an early exit books P&L before the market settles
     return {"fills": b["fills"], "contracts": round(b["contracts"], 2), "settled": n, "wins": b["wins"],
             "losses": n - b["wins"], "win_rate": _ratio(b["wins"], n),
-            "pnl": round(b["pnl"], 2) if n else None,
+            "pnl": round(b["pnl"], 2) if has else None,
             "money_spent": round(b["money_spent"], 2), "settled_cost": round(b["settled_cost"], 2),
             "fees": round(b["fees"], 2),
-            "return_on_settled_cost": _ratio(b["pnl"], b["settled_cost"]) if n else None,
-            "return_on_all_cost": _ratio(b["pnl"], b["money_spent"]) if n else None,
+            "return_on_settled_cost": _ratio(b["pnl"], b["settled_cost"]) if has else None,
+            "return_on_all_cost": _ratio(b["pnl"], b["money_spent"]) if has else None,
             "open_fills": b["open_fills"], "open_at_risk": round(b["open_at_risk"], 2)}
 
 
@@ -336,6 +349,7 @@ def summarize(fills: Iterable[dict], settlements: Iterable[dict], period: dict, 
               now: datetime, truncated: bool = False) -> dict:
     """The period summary. Fills are attributed to the period by FILL time ([started_at, ended_at)); a fill counts
     as settled when its market has a yes/no settlement (whenever that happened), and its P&L follows the fill."""
+    from . import exits
     start, end = window_of(period)
     res = {}
     for s in settlements:
@@ -346,9 +360,9 @@ def summarize(fills: Iterable[dict], settlements: Iterable[dict], period: dict, 
     by: dict[str, dict] = {k: _bucket() for k in ids}
     total, sel = _bucket(), _bucket()
     first = last = None
+    fills = [f for f in fills if isinstance(f, dict) and not (env and f.get("env") and f.get("env") != env)]
+    book = exits.match_exits(fills)                # money: early exits book at the sale (services/exits.py)
     for f in fills:
-        if env and f.get("env") and f.get("env") != env:
-            continue
         ts = utc(f.get("ts"))
         if ts is None or not in_window(ts, start, end):
             continue
@@ -362,7 +376,10 @@ def summarize(fills: Iterable[dict], settlements: Iterable[dict], period: dict, 
         pnl = pnlsvc.fill_pnl(f, r) if r else None
         src, strat = fill_label(f)
         key = "you" if src == "you" else (strat or "maker")
-        kw = dict(count=count, cost=count * price, fee=fee, pnl=pnl, win=bool(r and r == side))
+        bks = book.bookings(f, (r, None) if r else None)
+        booked = (sum(b.pnl for b in bks), sum(b.cost for b in bks)) if bks else None
+        kw = dict(count=count, cost=count * price, fee=fee, pnl=pnl, win=bool(r and r == side), booked=booked,
+                  open_cost=0.0 if r else book.rest(f) * price)
         _add(by.setdefault(key, _bucket()), **kw)
         _add(total, **kw)
         if source == "all" or (source == "you") == (src == "you"):

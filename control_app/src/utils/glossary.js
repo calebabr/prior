@@ -325,9 +325,9 @@ const RAW_GLOSSARY = [
     group: 'money',
     term: 'Realized P&L',
     aliases: ['realized pnl', 'realized p&l', 'realised pnl'],
-    short: 'P&L from trades that have already settled. Open positions are not counted.',
+    short: 'P&L from trades that have settled or been sold. Open positions are not counted.',
     body:
-      'Realized P&L only includes fills whose market has settled, so it is money actually won or lost. Open positions have no realized P&L yet. The Home account card shows their unrealized P&L separately, and it is never part of a realized figure.',
+      'Realized P&L only includes fills whose market has settled, and contracts you sold early (counted on the day of the sale), so it is money actually won or lost. Open positions have no realized P&L yet. The Home account card shows their unrealized P&L separately, and it is never part of a realized figure.',
     related: ['pnl', 'settlement'],
   },
   {

@@ -9,6 +9,9 @@
 .rt-pct { font-size: var(--fs-md, 0.9375rem); font-weight: 500; }
 .rt-when { font-size: var(--fs-sm, 0.8125rem); margin-left: auto; }
 .rt-meta, .rt-smallnote { margin: 2px 0 0; overflow-wrap: anywhere; }
+.rt-who, .rt-botonly { font-size: var(--fs-xs, 0.75rem); font-weight: 400; }
+.rt-you-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 2px 0 0; font-size: var(--fs-sm, 0.8125rem); }
+.rt-you-line b { font-weight: 500; }
 .rt-details { margin-top: 6px; }
 
 /* ---- chart */
@@ -25,6 +28,9 @@
 .rt-svg { display: block; width: 100%; height: 160px; overflow: hidden; }
 .rt-zero { stroke: var(--border-strong); stroke-width: 1; }
 .rt-total { stroke: var(--text); stroke-width: 1.5; }
+/* Your segment: the "You" colour of the source badges (/api/strategies). */
+.rt-you { fill: var(--warn); }
+.rt-yousw { width: 8px; height: 8px; border-radius: 2px; background: var(--warn); display: inline-block; flex: 0 0 auto; }
 .rt-empty-tick { stroke: var(--muted); stroke-width: 1.5; }
 .rt-sel { fill: var(--text); opacity: 0.08; }
 .rt-bar.is-small .rt-segs { opacity: 0.45; }
@@ -93,4 +99,4 @@
 /* Day view entry: Details and Open day sit side by side, 40 px targets */
 .rt-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: 6px; }
 .rt-actions .rt-details { margin-top: 0; display: inline-flex; align-items: center; min-height: var(--tap); text-decoration: none; }
-.rt-table th[scope="row"] a { display: inline-flex; align-items: center; min-height: var(--tap); }
+.rt-table th[scope="row"] a { display: inline-flex; align-items: center; min-height: var(--tap); min-width: var(--tap); }

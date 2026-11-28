@@ -7,7 +7,8 @@ import { analyticsApi } from '../../services/analyticsApi.js';
  * unmount aborts the one in flight. Manual trades never touch the bot statistics.
  */
 export function useMyTrades({ days, env, enabled = true }) {
-  const [state, setState] = useState({ data: null, error: null, loading: true });
+  const key = `${days}|${env || ''}`;
+  const [state, setState] = useState({ data: null, error: null, loading: true, dataKey: null, errorKey: null });
   const ctrl = useRef(null);
 
   const load = useCallback(async () => {
@@ -18,12 +19,12 @@ export function useMyTrades({ days, env, enabled = true }) {
     try {
       const data = await analyticsApi.myTrades({ days, env }, { signal: mine ? mine.signal : undefined });
       if (ctrl.current !== mine) return;
-      setState({ data, error: null, loading: false });
+      setState({ data, error: null, loading: false, dataKey: key, errorKey: null });
     } catch (error) {
       if ((error && error.aborted) || ctrl.current !== mine) return;
-      setState((s) => ({ ...s, error, loading: false }));
+      setState((s) => ({ ...s, error, errorKey: key, loading: false }));
     }
-  }, [days, env]);
+  }, [days, env, key]);
 
   useEffect(() => {
     if (!enabled) return undefined;
@@ -41,7 +42,10 @@ export function useMyTrades({ days, env, enabled = true }) {
     );
   }, []);
 
-  return { ...state, reload: load, patchNote };
+  // `current` is the data only when it belongs to the window now selected (never add another window's trades).
+  const current = state.dataKey === key ? state.data : null;
+  const failed = !current && state.errorKey === key && !state.loading;
+  return { data: state.data, error: state.error, loading: state.loading, current, failed, reload: load, patchNote };
 }
 
 export default useMyTrades;

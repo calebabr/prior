@@ -34,7 +34,7 @@ export function mockReturns(q, o) {
   if (m === 'empty') {
     return [200, { ...j, totals: { realized_pnl: 0, settled_fills: 0 }, periods: j.periods.map((p) => ({ ...p, realized_pnl: 0,
       by_strategy: { maker: 0, arb: 0 }, settled_fills: 0, fills_by_strategy: { maker: 0, arb: 0 }, small_sample: false,
-      empty: true, return_rate: 0, equity_change: 0 })) }];
+      empty: true, return_rate: 0, equity_change: 0, you: { settled_fills: 0, realized_pnl: 0 } })) }];
   }
   if (m === 'negative') {
     const periods = j.periods.map((p, i) => {
@@ -175,7 +175,7 @@ for (const size of SIZES) {
       await c.getByRole('button', { name: 'Show as table' }).click();
       const table = c.getByRole('table');
       await expect(table).toBeVisible();
-      await expect(table.getByRole('columnheader')).toHaveCount(7);
+      await expect(table.getByRole('columnheader')).toHaveCount(8); // includes the You column
       await c.screenshot({ path: path.join(SHOTS, `${size.name}-table.png`) });
       // With 30 rows the toggle sits below the whole table (a UX finding); centre it so the fixed tab bar is not in the way.
       const back = c.getByRole('button', { name: 'Show as bars' });

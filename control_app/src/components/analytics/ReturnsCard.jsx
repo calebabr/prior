@@ -12,24 +12,30 @@ import ReturnsSheet from './ReturnsSheet.jsx';
 import ReturnsTable, { ReturnCell } from './ReturnsTable.jsx';
 import { GRANULARITIES, daysFor, useReturns } from '../../hooks/useReturns.js';
 import { signCls } from '../../utils/analytics.js';
-import { formatMoney, num } from '../../utils/format.js';
+import { formatMoney, num, sentenceCase } from '../../utils/format.js';
 import { dayPath } from '../../utils/day.js';
-import { SMALL_SAMPLE_DEFAULT, isSmall, periodTitle, strategyColor, strategyLabel } from '../../utils/returns.js';
+import { SMALL_SAMPLE_DEFAULT, fillsText, hasActivity, hasYou, isSmall, periodTitle, strategyColor, strategyLabel, youPnl } from '../../utils/returns.js';
 import '../../styles/returns.css';
 
 const RANGE_OPTS = GRANULARITIES;
-const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+// The server's own note about your trades predates the You segment; the card words it itself.
+const OWN_NOTE = /^your own trades are not included/i;
 
-function Readout({ period, granularity, onOpen }) {
+function Readout({ period, granularity, onOpen, anyYou }) {
   const keys = Object.keys(period.by_strategy || {});
+  const hasDetail = period.settled_fills > 0;
   return (
     <div className="rt-readout" data-testid="returns-readout" aria-live="polite">
       <p className="rt-fig">
+        {anyYou && <span className="rt-who muted">Bot</span>}
         <b className={`num ${signCls(period.realized_pnl)}`} data-testid="returns-dollar">
           {formatMoney(period.realized_pnl, { sign: true })}
         </b>
-        <span className="rt-pct num" data-testid="returns-pct">
-          <ReturnCell period={period} />
+        <span className="rt-pct num">
+          <span data-testid="returns-pct">
+            <ReturnCell period={period} />
+          </span>{' '}
+          <span className="rt-botonly muted">bot only</span>
         </span>
         <span className="rt-when muted">{periodTitle(period, granularity)}</span>
       </p>
@@ -45,14 +51,26 @@ function Readout({ period, granularity, onOpen }) {
             ))}
           </>
         ) : (
-          'No settlements'
+          sentenceCase(fillsText(period))
         )}
         {period.partial && period.elapsed_hours != null && <> · {(period.elapsed_hours / 24).toFixed(1)} days elapsed</>}
       </p>
+      {anyYou && (
+        <p className="rt-you-line" data-testid="returns-you">
+          <i className="rt-yousw" aria-hidden="true" />
+          You <b className={`num ${signCls(youPnl(period))}`}>{formatMoney(youPnl(period), { sign: true })}</b>
+          {period.you && period.you.settled_fills > 0 && (
+            <span className="muted">
+              {' '}
+              ({num(period.you.settled_fills)} settled)
+            </span>
+          )}
+        </p>
+      )}
       {isSmall(period) && <p className="hint rt-smallnote">Small sample: fewer than {SMALL_SAMPLE_DEFAULT} settled fills.</p>}
-      {(period.settled_fills > 0 || granularity === 'day') && (
+      {(hasDetail || granularity === 'day') && (
         <div className="rt-actions">
-          {period.settled_fills > 0 && (
+          {hasDetail && (
             <button type="button" className="btn small rt-details" onClick={onOpen}>
               Details
             </button>
@@ -90,10 +108,12 @@ export default function ReturnsCard({ days, env, onUseDays }) {
   const periods = useMemo(() => (data && Array.isArray(data.periods) ? data.periods : []), [data]);
   const idx = selected == null || selected >= periods.length ? periods.length - 1 : selected;
   const current = periods[idx];
-  const emptyAll = !!data && (!periods.length || (data.totals ? !data.totals.settled_fills : periods.every((p) => !p.settled_fills)));
+  // A period with only your trades, or only a sale, still shows.
+  const emptyAll = !!data && !periods.some(hasActivity) && !(data.totals && data.totals.settled_fills);
   const anySmall = periods.some((p) => isSmall(p));
   const youSettled = periods.reduce((a, p) => a + ((p.you && p.you.settled_fills) || 0), 0);
-  const youPnl = periods.reduce((a, p) => a + ((p.you && p.you.realized_pnl) || 0), 0);
+  const youTotal = periods.reduce((a, p) => a + youPnl(p), 0);
+  const anyYou = periods.some(hasYou);
   const keys = [];
   for (const p of periods) for (const k of Object.keys(p.by_strategy || {})) if (!keys.includes(k)) keys.push(k);
 
@@ -123,7 +143,7 @@ export default function ReturnsCard({ days, env, onUseDays }) {
             />
           ) : (
             <>
-              {current && <Readout period={current} granularity={granularity} onOpen={() => setOpen(idx)} />}
+              {current && <Readout period={current} granularity={granularity} onOpen={() => setOpen(idx)} anyYou={anyYou} />}
               {asTable ? (
                 <ReturnsTable periods={periods} granularity={granularity} onOpen={setOpen} dayLink />
               ) : (
@@ -144,9 +164,15 @@ export default function ReturnsCard({ days, env, onUseDays }) {
                       {strategyLabel(k)}
                     </li>
                   ))}
+                  {anyYou && (
+                    <li>
+                      <i className="rt-yousw" />
+                      You
+                    </li>
+                  )}
                   <li>
                     <i className="rt-ticksw" />
-                    Total
+                    {anyYou ? 'Bot total' : 'Total'}
                   </li>
                   {anySmall && (
                     <li>
@@ -166,7 +192,7 @@ export default function ReturnsCard({ days, env, onUseDays }) {
           )}
           <PnlScope id="returns" />
           <p className="hint">
-            Percentages are not additive: each period has its own base.
+            Percentages are not additive: each period has its own base. They cover the bot only.
             <HelpIcon term="return-base" />
             {granularity !== 'day' && (
               <> {granularity === 'week' ? 'Week shows the last 12 weeks' : 'Month shows about the last 6 months'}, whole periods only.</>
@@ -179,9 +205,10 @@ export default function ReturnsCard({ days, env, onUseDays }) {
               </>
             )}
           </p>
-          {youSettled > 0 && (
+          {anyYou && (
             <p className="hint" data-testid="returns-you-note">
-              Your own trades are not included ({num(youSettled)} settled, {formatMoney(youPnl, { sign: true })}).
+              Your trades in this window: {formatMoney(youTotal, { sign: true })}
+              {youSettled > 0 && ` (${num(youSettled)} settled)`}. Shown as You; not in the bot total or the percentages.
             </p>
           )}
           {data.label && (
@@ -190,7 +217,7 @@ export default function ReturnsCard({ days, env, onUseDays }) {
               <HelpIcon term="indicative" />
             </p>
           )}
-          {(data.notes || []).map((n, i) => (
+          {(data.notes || []).filter((n) => !OWN_NOTE.test(String(n))).map((n, i) => (
             <p className="hint" key={i}>
               {n}
             </p>

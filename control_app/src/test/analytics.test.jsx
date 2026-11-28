@@ -138,6 +138,8 @@ describe('Analytics page', () => {
     base({
       'GET /api/analytics/summary': EMPTY,
       'GET /api/analytics/trades': { total: 0, offset: 0, limit: 50, trades: [] },
+      // Nothing of yours either: with trades of your own the chart shows (early-exits.test.jsx).
+      'GET /api/analytics/my-trades': { totals: { settled_fills: 0, pnl: 0 }, bot: null, pnl_curve: [], trades: [], total_trades: 0 },
     });
     renderApp('/analytics');
     expect(await screen.findByText('No settled trades yet.')).toBeInTheDocument();

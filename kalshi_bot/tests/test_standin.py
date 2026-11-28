@@ -67,6 +67,37 @@ def test_main_places_nothing_and_needs_no_network(no_network, capsys, monkeypatc
 
 
 @standin_only
+def test_main_reports_the_rebuy_block_and_places_nothing(no_network, capsys, monkeypatch, tmp_path):
+    import maker_strategy as ms
+    monkeypatch.setattr(ms, "LOG", tmp_path / "journal.csv")
+    ms.set_blocked_markets(["KXTEST-26NOV26-A", "KXTEST-26NOV26-B", ""])
+    try:
+        assert ms.main() == 0
+    finally:
+        ms.clear_blocked_markets()
+    out = capsys.readouterr().out
+    assert "blocked_markets: n=2" in out and "no quotes placed" in out
+    assert ms.main() == 0 and "blocked_markets" not in capsys.readouterr().out   # cleared: no line
+    assert not (tmp_path / "journal.csv").exists()
+
+
+def test_rebuy_block_hooks_exist_and_are_thread_local():
+    import threading
+    import maker_strategy as ms
+    assert callable(ms.set_blocked_markets) and callable(ms.clear_blocked_markets)
+    ms.set_blocked_markets(["KXTEST-26NOV26-A"])
+    try:
+        seen = []
+        t = threading.Thread(target=lambda: seen.append(ms._owner_blocked()))
+        t.start()
+        t.join()
+        assert seen == [frozenset()] and ms._owner_blocked() == frozenset({"KXTEST-26NOV26-A"})
+    finally:
+        ms.clear_blocked_markets()
+    assert ms._owner_blocked() == frozenset()
+
+
+@standin_only
 def test_in_cell_uses_example_cells():
     import maker_strategy as ms
     lo, hi, h0, h1, side = ms.DEFAULTS["cells"][0]

@@ -2,7 +2,8 @@
 
 It exists so the public control API, its tests and CI run without the private strategy. It has the same
 interface the control API uses: LOG, KILL, CONFIG_PATH, DEFAULTS, load_config, validate_config, in_cell, main, Quote, desired_quotes
-(Quote and desired_quotes are the shadow-mode interface; here desired_quotes returns an empty list).
+(Quote and desired_quotes are the shadow-mode interface; here desired_quotes returns an empty list), and the owner-exit
+rebuy block hooks set_blocked_markets / clear_blocked_markets (here they only record the set for the one output line).
 `main()` reads and validates maker_config.json, journals nothing and returns 0 without any network call.
 
 The `cells` in DEFAULTS and maker_config.json are EXAMPLE values only (made up, not a strategy).
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import json
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -110,9 +112,28 @@ def desired_quotes(markets, books, now, max_order_dollars, budget) -> list:
     return []
 
 
+# Owner-exit rebuy block (same hook names as the private strategy): the runner sets the blocked market tickers in its
+# order-step thread before main() and clears them after. The stand-in places nothing, so it only reports the count.
+_OWNER_BLOCK = threading.local()
+
+
+def set_blocked_markets(tickers) -> None:
+    _OWNER_BLOCK.tickers = frozenset(str(t) for t in (tickers or ()) if t)
+
+
+def clear_blocked_markets() -> None:
+    _OWNER_BLOCK.tickers = frozenset()
+
+
+def _owner_blocked() -> frozenset:
+    return getattr(_OWNER_BLOCK, "tickers", None) or frozenset()
+
+
 def main() -> int:
     """One pass of the placeholder: validate the settings file and do nothing else (no quotes, no orders)."""
     cfg = load_config()
+    if _owner_blocked():
+        print(f"blocked_markets: n={len(_owner_blocked())}")
     print(f"stand-in strategy (demo placeholder): no quotes placed; {len(cfg['series'])} series configured")
     return 0
 

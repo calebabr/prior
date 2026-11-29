@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased - Loss breaker checks your own trades before it trips
+- Fix: the loss breaker could trip on a loss from a market only you traded when that market settled shortly before the check, because its newest fills were not copied yet. Before it trips, the breaker now copies the latest fills (waiting a few seconds if the change was very recent) and checks again.
+- A real bot loss still trips. If the fills copy fails, is slow or cannot be read, the trip stands; the extra check adds at most about 15 seconds. Stop never waits for it.
+- The breaker's audit row now says how that check went.
+
 ## Unreleased - Early sales, your trades on the charts
 - A sale before settlement now counts when you make it, on the row that held the contracts, and trade lists show it as sold. Totals are unchanged; edge and win-rate views stay held to settlement.
 - The P&L chart has Cumulative, Maker, Taker and You tabs, and the return bars include your own trades (the percentage stays bot only).

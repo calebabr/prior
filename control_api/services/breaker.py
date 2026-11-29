@@ -176,6 +176,7 @@ def manual_evidence(positions: Any, fills: Any, *, env: str, reading_utc: Any, s
         values: dict[str, float] = {}
         proven, pending, late, bot, unusable = set(), set(), set(), set(), set()
         unproven = 0
+        unsynced_upd = None             # newest change of a non-bot market a later fills sync could still prove
         for p in positions:
             if not isinstance(p, Mapping):
                 return None
@@ -196,6 +197,8 @@ def manual_evidence(positions: Any, fills: Any, *, env: str, reading_utc: Any, s
             upd = _parse_ts(p.get("last_updated_ts"))
             all_proven = bool(fs) and all(f.get("source_by") == PROVEN_BY for f in fs)
             synced_ok = upd is not None and synced is not None and upd <= synced - CLOCK_SLACK
+            if upd is not None and not synced_ok:
+                unsynced_upd = upd if unsynced_upd is None else max(unsynced_upd, upd)
             if all_proven and synced_ok:
                 proven.add(t)
             else:
@@ -206,7 +209,19 @@ def manual_evidence(positions: Any, fills: Any, *, env: str, reading_utc: Any, s
                 late.add(t)
         present = {str(p.get("ticker")) for p in positions}
         return {"values": values, "proven": proven, "pending": pending, "late": late, "bot": bot,
-                "present": present, "unusable": unusable, "unproven": unproven, "complete": bool(complete)}
+                "present": present, "unusable": unusable, "unproven": unproven, "complete": bool(complete),
+                "unsynced_upd": unsynced_upd}
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def confirm_need(evidence: Any) -> datetime | None:
+    """The earliest start a fills sync needs so that it covers every non-bot market Kalshi changed after (or within
+    CLOCK_SLACK before) the last sync: the newest such change + CLOCK_SLACK. None when no sync can change the
+    evidence (nothing unsynced, or no usable evidence). Pure; never raises."""
+    try:
+        upd = evidence.get("unsynced_upd") if isinstance(evidence, Mapping) else None
+        return upd + CLOCK_SLACK if isinstance(upd, datetime) else None
     except Exception:  # noqa: BLE001
         return None
 
@@ -658,5 +673,5 @@ def audit_details(trip: Mapping) -> dict:
 
 
 __all__ = ["ALERT_TITLE", "CEILINGS", "CLOUD_SETTINGS", "CLOUD_STATE", "DEFAULTS", "ENVS", "FIELDS", "SCHEMA",
-           "acknowledge", "alert", "audit_details", "empty_state", "encode_state", "env_of", "evaluate",
+           "acknowledge", "alert", "audit_details", "confirm_need", "empty_state", "encode_state", "env_of", "evaluate",
            "market_day", "normalize_state", "settings_of", "short_status", "status_view", "validate_update"]

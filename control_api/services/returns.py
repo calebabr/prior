@@ -1,7 +1,8 @@
 """Returns per calendar day, week and month (docs/ANALYTICS_CONTRACT.md, "Returns"). Pure functions, read only.
 
 Numerator G: realized P&L of BOT fills (maker, arbitrage; `source == "you"` excluded and only counted in a note) whose
-market SETTLED inside the period. A period is a LOCAL calendar span in the viewer's zone and the bucket is the local
+market SETTLED inside the period; contracts the owner sold early are booked at the sale instead, on the row that held
+them (services/exits.py), so bot capital is released at the exit. A period is a LOCAL calendar span in the viewer's zone and the bucket is the local
 DATE of the settlement time, so daylight-saving changes never split or merge a bucket.
 
 Denominator B (modified Dietz): B = V0 + sum(F_i * w_i). V0 is the account equity (cash + exposure) of the last
@@ -18,6 +19,7 @@ from typing import Any, Iterable
 
 from .. import cpuyield as cy
 from ..db import schemas
+from . import analytics as an
 from . import pnl as pnlsvc
 from . import strategies as strat
 
@@ -208,18 +210,25 @@ def build(rows: list[dict], snapshots: list[dict], flows: list[dict], *, zone: t
     snaps, fl = _snapshots(schemas.filter_snapshots(snapshots, snapshot_env)), _flows(flows)   # None = all
     buckets: dict[date, dict] = {p["start"]: {"pnl": dict.fromkeys(ids, 0.0), "n": dict.fromkeys(ids, 0),
                                               "you_n": 0, "you_pnl": 0.0} for p in periods}
-    for r in _settled_rows(rows, window_start, now):
+    # money (services/exits.py): each booking lands in the period of its own time, so contracts the owner sold early
+    # count at the sale (on the row that held them) and only the rest at settlement. A row counts once per period.
+    seen: set[tuple[date, int]] = set()
+    for e in an.bookings_in(rows, window_start, now):
         cy.checkpoint()
-        b = buckets.get(period_start(r["_settled"].astimezone(zone).date(), granularity))
+        r = e["_row"]
+        start = period_start(e["_settled"].astimezone(zone).date(), granularity)
+        b = buckets.get(start)
         if b is None:
             continue                                    # inside the dropped (straddling) period
+        first = (start, id(r)) not in seen
+        seen.add((start, id(r)))
         if r.get("source") == "you":
-            b["you_n"] += 1
-            b["you_pnl"] += r["_pnl"]
+            b["you_n"] += first
+            b["you_pnl"] += e["_pnl"]
         else:
             g = _group(r)
-            b["pnl"][g] += r["_pnl"]
-            b["n"][g] += 1
+            b["pnl"][g] += e["_pnl"]
+            b["n"][g] += first
     out_periods, tot_pnl, tot_n, you_n, you_pnl = [], 0.0, 0, 0, 0.0
     for p in periods:
         b = buckets[p["start"]]
@@ -274,11 +283,24 @@ def build(rows: list[dict], snapshots: list[dict], flows: list[dict], *, zone: t
 
 
 def period_fills(rows: list[dict], *, zone: tzinfo, start: date, end: date, now: datetime) -> list[dict]:
-    """Bot fills settled in local dates [start, end], newest settlement first (public fields only)."""
+    """Bot fills that booked P&L in local dates [start, end] (settled, or sold early by the owner; the same money
+    rule as the bars), newest booking first. Public fields only; pnl / result / settled_utc as the trade list shows
+    them."""
     lo, hi = local_start_utc(start, zone), local_start_utc(end + timedelta(days=1), zone)
-    hits = [r for r in rows if r.get("source") != "you" and r.get("_settled") is not None
-            and lo <= r["_settled"] < hi and r["_settled"] <= now]
-    hits.sort(key=lambda r: (r["_settled"], r["fill_id"]), reverse=True)
+    last: dict[int, list] = {}                      # row -> [last booking time, row, P&L booked in the period]
+    for r in rows:
+        cy.checkpoint()
+        if r.get("source") == "you":
+            continue
+        for b in an.row_bookings(r):
+            if b.ts is not None and lo <= b.ts < hi and b.ts <= now:
+                cur = last.setdefault(id(r), [b.ts, r, 0.0])
+                cur[0] = max(cur[0], b.ts)
+                cur[2] += b.pnl
+    hits = sorted(last.values(), key=lambda x: (x[0], x[1]["fill_id"]), reverse=True)
+    # EE-2: `pnl` is what the row booked IN this period (a sale and a settlement on different days split), so the
+    # rows add up to the bar; result / settled_utc are the row's as the trade list shows them
     return [{"fill_id": r["fill_id"], "ticker": r["ticker"], "series": r.get("series"), "side": r["side"],
-             "strategy": _group(r), "count": r.get("count"), "price": r.get("price"), "pnl": r.get("pnl"),
-             "result": r.get("result"), "settled_utc": r.get("settled_utc"), "ts": r.get("ts")} for r in hits]
+             "strategy": _group(r), "count": r.get("count"), "price": r.get("price"), "pnl": round(p, 2),
+             "result": an.pub(r, "result"), "settled_utc": an.pub(r, "settled_utc"), "ts": r.get("ts")}
+            for _, r, p in hits]

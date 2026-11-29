@@ -333,7 +333,11 @@ describe('Analytics page edge states', () => {
   });
 
   it('empty arrays everywhere: no charts, no crash, empty-state copy, Stop still there', async () => {
-    base({ 'GET /api/analytics/summary': EMPTY, 'GET /api/analytics/trades': NO_TRADES });
+    base({
+      'GET /api/analytics/summary': EMPTY,
+      'GET /api/analytics/trades': NO_TRADES,
+      'GET /api/analytics/my-trades': { totals: { settled_fills: 0, pnl: 0 }, bot: null, pnl_curve: [], trades: [], total_trades: 0 },
+    });
     renderApp('/analytics');
     expect(await screen.findByText('No settled trades yet.')).toBeInTheDocument();
     expect(screen.queryByTestId('edge-row')).toBeNull();

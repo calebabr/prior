@@ -33,7 +33,8 @@ GROUP_KEYS = {"key", "n", "wins", "contracts", "cost", "pnl", "roi", "avg_price"
               "edge_cluster_ci_low", "edge_cluster_ci_high", "roi_ci_low", "roi_ci_high"}
 TRADE_KEYS = {"fill_id", "ts", "ticker", "series", "side", "kind", "price", "count", "fee", "cost", "band",
               "ttc_hours", "ttc_band", "cell", "status", "result", "settled_utc", "pnl", "fill_quality",
-              "source", "strategy"}      # UX sprint Y1 (additive)
+              "source", "strategy",      # UX sprint Y1 (additive)
+              "exit", "closes"}          # early exits (additive; null unless the owner sold or closed)
 
 
 def _z(d):
@@ -289,7 +290,7 @@ async def test_no_2fa_needed_and_empty_shapes(env):
 @pytest.mark.parametrize("path,query", [
     ("summary", "days=14"), ("summary", "days=abc"), ("summary", "env=prod"), ("trades", "limit=0"),
     ("trades", "limit=201"), ("trades", "offset=-1"), ("trades", "side=maybe"), ("trades", "kind=x"),
-    ("trades", "status=closed"), ("trades", "band=0.5-0.6"), ("trades", "result=draw"),
+    ("trades", "status=closing"),("trades", "band=0.5-0.6"), ("trades", "result=draw"),
     ("trades", "series=NOTASERIES"), ("trades", "series=kxdemob"), ("trades", "cell=0.10-0.20|0-1h|no"),
     ("trades", "days=365")])
 async def test_validation_422(env, path, query):

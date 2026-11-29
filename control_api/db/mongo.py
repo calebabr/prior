@@ -263,6 +263,21 @@ class MongoStore(Store):
         res = await self._c(S.FILLS).bulk_write(ops, ordered=True)
         return res.upserted_count
 
+    async def upsert_fills_counted(self, fills: Iterable[dict]) -> tuple[int, int | None]:
+        """(new, changed existing): Mongo counts only updates that changed a value as modified."""
+        ops = [UpdateOne({"fill_id": (d := S.prepare_fill(f))["fill_id"]}, {"$set": d}, upsert=True) for f in fills]
+        if not ops:
+            return 0, 0
+        res = await self._c(S.FILLS).bulk_write(ops, ordered=True)
+        return res.upserted_count, res.modified_count
+
+    async def upsert_settlements_counted(self, rows: Iterable[dict]) -> tuple[int, int | None]:
+        ops = [UpdateOne({"ticker": (d := S.prepare_settlement(r))["ticker"]}, {"$set": d}, upsert=True) for r in rows]
+        if not ops:
+            return 0, 0
+        res = await self._c(S.SETTLEMENTS).bulk_write(ops, ordered=True)
+        return res.upserted_count, res.modified_count
+
     async def set_fill_fields(self, fill_id: str, fields: dict) -> bool:
         clean = S.normalize({k: v for k, v in dict(fields).items() if k not in ("fill_id", "ts", "_id")})
         if not clean:                                        # nothing to write: report existence, like MemoryStore
@@ -750,6 +765,19 @@ class MongoStore(Store):
             projection={"n": 1}, upsert=True, return_document=ReturnDocument.AFTER)
         prev = await coll.find_one({"_id": f"{key}:{idx - 1}"}, {"n": 1})
         return int((doc or {}).get("n") or 1), int((prev or {}).get("n") or 0)
+
+    # ---- owner-exit rebuy block (one doc per env; a missing or older doc reads as empty)
+    async def get_exit_blocks(self, env: str) -> list[str]:
+        env = S.exit_block_env(env)
+        doc = await self._c(S.EXIT_BLOCKS).find_one({"_id": env}, {"_id": 0, "tickers": 1})
+        return S.exit_block_tickers((doc or {}).get("tickers"))
+
+    async def save_exit_blocks(self, env: str, tickers: Iterable[str]) -> list[str]:
+        env = S.exit_block_env(env)
+        clean = S.exit_block_tickers(list(tickers or ()))
+        await self._c(S.EXIT_BLOCKS).replace_one({"_id": env}, {"_id": env, "tickers": list(clean),
+                                                                "updated_utc": S.utcnow()}, upsert=True)
+        return list(clean)
 
     # ---- cloud settings
     async def get_cloud_settings(self) -> dict | None:

@@ -491,10 +491,11 @@ async def weekly_summary(store, now: datetime, tz: Any = None) -> dict:
                 result[t] = r
                 if isinstance(ts, datetime) and since <= ts <= now:
                     in_window[t] = r
+        from . import exits
         open_t: dict[str, set] = {i: set() for i in ids}
+        fills = [f for f in fills if isinstance(f, dict) and not (f.get("env") and f.get("env") != mode)]
+        book = exits.match_exits(fills)            # money: an owner's early sale books at the sale
         for f in fills:
-            if f.get("env") and f.get("env") != mode:
-                continue
             src, sid = strat.fill_label(f)
             if src != strat.BOT or sid not in per:
                 continue
@@ -502,13 +503,16 @@ async def weekly_summary(store, now: datetime, tz: Any = None) -> dict:
             ts = f.get("ts")
             if isinstance(ts, datetime) and ts >= since:
                 per[sid]["fills"] += 1
-            if tk not in result:
+            if tk not in result and (not book.involved(exits.fill_key(f)) or book.rest(f) > exits.EPS):
                 open_t[sid].add(tk)
             r = in_window.get(tk)
-            p = pnlsvc.fill_pnl(f, r) if r else None
-            if p is not None:
-                per[sid]["pnl"] = (per[sid]["pnl"] or 0.0) + p
-                per[sid]["settled"] += 1
+            hit = False
+            for b in book.bookings(f, (r, None) if r else None):
+                if b.kind == "exit" and not (since <= b.ts <= now):
+                    continue
+                per[sid]["pnl"] = (per[sid]["pnl"] or 0.0) + b.pnl
+                hit = True
+            per[sid]["settled"] += hit
         open_n = {i: len(v) for i, v in open_t.items()}
 
     arb_docs = await _read(store.list_arb_opportunities(since=since, limit=5000, executed_only=True), None)

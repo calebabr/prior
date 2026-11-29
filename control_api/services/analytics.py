@@ -35,6 +35,7 @@ from typing import Any, Iterable
 from .. import cpuyield as cy
 from . import arbsets
 from . import benchmarks as bench
+from . import exits
 from . import fillquality as fq
 from . import pnl as pnlsvc
 from . import queuepos as qp
@@ -57,7 +58,8 @@ FQ_LABELS = ("front", "trade_through")
 # Projections (keep the per-request memory small on Atlas M0)
 FILL_FIELDS = ("fill_id", "ts", "ticker", "market_ticker", "side", "outcome_side", "yes_price_dollars",
                "no_price_dollars", "yes_price", "no_price", "count_fp", "count", "fee_cost", "is_taker", "env",
-               "order_id", "close_time", "expiration_time", fq.FIELD, "source", "strategy", "user_note")
+               "order_id", "close_time", "expiration_time", fq.FIELD, "source", "strategy", "user_note",
+               "action", "trade_id")                     # action: the exits fail-safe check (services/exits.py)
 SETTLEMENT_FIELDS = ("ticker", "market_result", "result", "ts", "settled_time", "close_time")
 JOURNAL_FIELDS = ("event", "note", "cell", "ts")
 EPISODE_FIELDS = ("order_id", "ts", "env", "status", "outcome", "queue_ahead_at_join", "fill_ids", "front_fill",
@@ -374,10 +376,10 @@ def trade_rows(fills: Iterable[dict], settlements: Iterable[dict], episodes: Ite
     tbands = ttc_bands(cell_rows)
     series_list = list(series_list)
     out = []
+    fills = [f for f in fills if isinstance(f, dict) and env_ok(f, env)]
+    book = exits.match_exits(fills)                 # money view: early exits (services/exits.py)
     for f in fills:
         cy.checkpoint()
-        if not isinstance(f, dict) or not env_ok(f, env):
-            continue
         side = pnlsvc.fill_side(f)
         ts = _ts(f.get("ts")) or _ts(f.get("created_time"))
         price = pnlsvc.fill_price(f, side) if side else None
@@ -411,6 +413,7 @@ def trade_rows(fills: Iterable[dict], settlements: Iterable[dict], episodes: Ite
         is_front = front.get(fid)
         label = "front" if is_front else ("trade_through" if fqd.get("trade_through") is True else None)
         src, strat = fill_label(f)
+        money = _money_fields(book, f, fid, count, price, st)
         out.append({
             "fill_id": fid, "ts": iso(ts), "ticker": ticker, "series": qp.series_of(ticker, series_list),
             "side": side, "kind": kind, "price": round(price, 4), "count": round(count, 2), "fee": round(fee, 4),
@@ -422,13 +425,75 @@ def trade_rows(fills: Iterable[dict], settlements: Iterable[dict], episodes: Ite
             "source": src, "strategy": strat,
             "_note": str(f.get("user_note"))[:200] if f.get("user_note") else None,
             "_ts": ts, "_settled": st["ts"] if st else None, "_pnl": pnl or 0.0, "_cost": cost,
-            "_front": is_front, "_tt": fqd.get("trade_through") is True})
+            "_front": is_front, "_tt": fqd.get("trade_through") is True, **money})
     out.sort(key=lambda r: (r["_ts"], r["fill_id"]), reverse=True)
     return out
 
 
-def public_trade(row: dict) -> dict:
-    return {k: v for k, v in row.items() if not k.startswith("_")}
+def _money_fields(book: "exits.ExitBook", f: dict, fid: str, count: float, price: float,
+                  st: dict | None) -> dict:
+    """The money view of one row (services/exits.py), beside the research fields that stay held-to-settlement:
+    public `exit` / `closes`, private `_book` (bookings), `_pub` (public overrides of status / result / pnl /
+    settled_utc, or None), `_open_cost` (cost of the contracts still held while unsettled)."""
+    bks = book.bookings(f, (st["result"], st["ts"]) if st else None)
+    ex, cl = book.exit_view(fid), book.closes_view(fid)
+    if ex is not None:
+        ex = dict(ex, ts=iso(ex["ts"]))
+    pub = None
+    rest = count
+    if book.involved(fid):
+        rest = book.rest(f)
+        total = round(sum(b.pnl for b in bks), 2)
+        if cl is not None and book.closing.get(fid, 0.0) >= count - exits.EPS:
+            pub = {"status": "closed", "result": None, "pnl": None, "settled_utc": None}   # wholly closing fill
+        elif not st and rest <= exits.EPS:
+            pub = {"status": "closed", "result": None, "pnl": total,                    # every contract sold
+                   "settled_utc": ex["ts"] if ex else None}
+        elif st:
+            pub = {"pnl": total}                                                         # settled: exit + rest
+        else:
+            pub = {"pnl": None}                                                          # open: part still held
+    return {"exit": ex, "closes": cl, "_book": bks, "_pub": pub,
+            "_open_cost": 0.0 if st else rest * price}
+
+
+def public_trade(row: dict, research: bool = False) -> dict:
+    """The API row: research fields overlaid with the money view (`_pub`). research=True (the CSV export) keeps
+    the held-to-settlement status / result / pnl / settled_utc."""
+    out = {k: v for k, v in row.items() if not k.startswith("_")}
+    if not research and row.get("_pub"):
+        out.update(row["_pub"])
+    return out
+
+
+def pub(row: dict, key: str) -> Any:
+    """A public field of a row as the API shows it (the money overlay first)."""
+    p = row.get("_pub")
+    return p[key] if p and key in p else row.get(key)
+
+
+def row_bookings(r: dict) -> list:
+    """A row's money bookings (exits.Booking). A row built without them (older callers, hand-made rows) books its
+    held-to-settlement P&L at its settlement, exactly as before."""
+    if "_book" in r:
+        return r["_book"]
+    if r.get("_settled") is None:
+        return []
+    return [exits.Booking(r["_settled"], float(r.get("_pnl") or 0.0), float(r.get("_cost") or 0.0), "settle")]
+
+
+def bookings_in(rows: Iterable[dict], lo: datetime | None, now: datetime) -> list[dict]:
+    """Money bookings of rows booked in [lo, now] (lo None = any time up to now), as curve points
+    {_settled, kind, _pnl, _cost, _row}. Without an early exit this is exactly the settled rows' P&L at settlement."""
+    out = []
+    for r in rows:
+        cy.checkpoint()
+        for b in row_bookings(r):
+            if b.ts is None or b.ts > now or (lo is not None and b.ts < lo):
+                continue
+            out.append({"_settled": b.ts, "kind": r["kind"], "_pnl": b.pnl, "_cost": b.cost, "_kind": b.kind,
+                        "_row": r})
+    return out
 
 
 # ---------------------------------------------------------------- filtering (GET /analytics/trades)
@@ -448,7 +513,7 @@ def filter_trades(rows: list[dict], *, since: datetime, until: datetime | None =
             v = flt.get(k)
             if v is None:
                 continue
-            have = r.get(k)
+            have = pub(r, k)                       # status / result as the API shows them (money overlay)
             if k == "cell" and v == CELL_NONE:
                 ok = have is None
             elif have != v:
@@ -804,9 +869,12 @@ def summary(rows: list[dict], episodes: list[dict], arb_docs: list[dict], *, day
     maker = [r for r in settled if r["kind"] == "maker"]
     n = len(settled)
     wins = sum(1 for r in settled if r["result"] == "win")
-    cost = sum(r["_cost"] for r in settled)
-    pnl = sum(r["_pnl"] for r in settled)
-    curve = pnl_curve(settled, lo.astimezone(zone).date(), now.astimezone(zone).date(), zone)
+    # money (services/exits.py): P&L, cost, ROI, curve and drawdown follow the bookings (an early sale books at the
+    # sale); the research groups below stay held-to-settlement
+    booked = bookings_in(rows, None if period is not None else lo, now)
+    cost = sum(b["_cost"] for b in booked)
+    pnl = sum(b["_pnl"] for b in booked)
+    curve = pnl_curve(booked, lo.astimezone(zone).date(), now.astimezone(zone).date(), zone)
     config_order = [cell_id(c) for c in parse_cells(cells)]
     exp = expectations if expectations is not None else load_expectations()
     cell_rows: dict[str, list[dict]] = {}
@@ -825,7 +893,7 @@ def summary(rows: list[dict], episodes: list[dict], arb_docs: list[dict], *, day
         "totals": {"settled_fills": n, "contracts": _r(sum(r["count"] for r in settled), 2), "cost": round(cost, 2),
                    "pnl": round(pnl, 2), "roi": _r(pnl / cost, 4) if cost > 0 else None,
                    "win_rate": _r(wins / n, 4) if n else None,
-                   "open_fills": sum(1 for r in rows if r["_settled"] is None and r["_ts"] >= lo),
+                   "open_fills": sum(1 for r in rows if pub(r, "status") == "open" and r["_ts"] >= lo),
                    "max_drawdown": min((p["drawdown"] for p in curve), default=0.0)},
         "pnl_curve": curve,
         "by_cell": by_cell,
@@ -867,10 +935,13 @@ def _rate(unit: str, wins: int, n: int) -> dict:
             "ci_low": _r(lo, 4), "ci_high": _r(hi, 4), "method": "wilson95"}
 
 
-def _totals(settled: list[dict], open_n: int) -> dict:
+def _totals(settled: list[dict], open_n: int, booked: list[dict] | None = None) -> dict:
+    """settled_fills / win_rate: held-to-settlement; cost / pnl / roi: money bookings (`booked`, default the
+    settled rows themselves)."""
     n = len(settled)
-    cost = sum(r["_cost"] for r in settled)
-    pnl = sum(r["_pnl"] for r in settled)
+    booked = settled if booked is None else booked
+    cost = sum(r["_cost"] for r in booked)
+    pnl = sum(r["_pnl"] for r in booked)
     wins = sum(1 for r in settled if r["result"] == "win")
     return {"settled_fills": n, "cost": round(cost, 2), "pnl": round(pnl, 2),
             "roi": _r(pnl / cost, 4) if cost > 0 else None, "win_rate": _r(wins / n, 4) if n else None,
@@ -895,13 +966,15 @@ def my_trades(rows: list[dict], *, days: int, env: str, now: datetime, limit: in
         return [r for r in rs if r["_settled"] is not None and (period is not None or lo <= r["_settled"])
                 and r["_settled"] <= now]
     ms, bs = settled(mine), settled(bot)
+    blo = None if period is not None else lo
+    mb, bb = bookings_in(mine, blo, now), bookings_in(bot, blo, now)     # money: early exits book at the sale
     curve = [{"date": p["date"], "pnl": p["pnl"], "cum_pnl": p["cum_pnl"], "drawdown": p["drawdown"]}
-             for p in pnl_curve(ms, lo.astimezone(zone).date(), now.astimezone(zone).date(), zone)]
+             for p in pnl_curve(mb, lo.astimezone(zone).date(), now.astimezone(zone).date(), zone)]
     recent = [r for r in mine if r["_ts"] >= lo]
     trades = [dict(public_trade(r), note=r.get("_note")) for r in recent[:max(0, limit)]]
     return {"env": env, "days": days, "generated_utc": iso(now),
-            "totals": _totals(ms, sum(1 for r in recent if r["_settled"] is None)),
-            "bot": _totals(bs, sum(1 for r in bot if r["_settled"] is None and r["_ts"] >= lo)),
+            "totals": _totals(ms, sum(1 for r in recent if pub(r, "status") == "open"), mb),
+            "bot": _totals(bs, sum(1 for r in bot if pub(r, "status") == "open" and r["_ts"] >= lo), bb),
             "pnl_curve": curve, "trades": trades, "total_trades": len(recent), "tz_used": tzname}
 
 

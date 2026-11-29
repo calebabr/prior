@@ -1,5 +1,6 @@
 // Helpers for the Activity page (items 41, Y4): day grouping, event groups and source filters.
 import { parseDate } from './format.js';
+import { closesOf } from './exits.js';
 
 const DAY_FMT = { weekday: 'short', month: 'short', day: 'numeric' };
 
@@ -38,6 +39,22 @@ export function groupByDay(items, getTs, now = new Date()) {
     cur.items.push(it);
   }
   return groups;
+}
+
+/**
+ * Journal items plus one row for each fill in `data.fills` that sold contracts (it has `closes`), newest first.
+ * With no such fill (or an older server) the journal items come back unchanged.
+ */
+export function withSales(data, getTs) {
+  const items = (data && data.items) || [];
+  const fills = data && Array.isArray(data.fills) ? data.fills : [];
+  const sales = fills.filter((f) => f && closesOf(f)).map((f) => ({ ...f, event: 'fill', row_hash: `sale-${f.fill_id}` }));
+  if (!sales.length) return items;
+  const at = (r) => {
+    const d = parseDate(getTs(r));
+    return d ? d.getTime() : 0;
+  };
+  return [...items, ...sales].sort((a, b) => at(b) - at(a));
 }
 
 // Journal events -> the filter chip they belong to.

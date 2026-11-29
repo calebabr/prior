@@ -49,6 +49,11 @@ export const PNL_SCOPES = {
   bySourcePeriod: 'Realized by source, by fill date (UTC) within the chosen period',
   // Analytics
   analytics: ({ tz } = {}) => `Realized, maker + arbitrage, by settlement date (${zoneLabel(tz)})`,
+  // The P&L line chart, one per tab. A position sold early counts on the day it was sold.
+  chartCumulative: ({ tz } = {}) => `Realized, bot and your trades, by settlement or sale date (${zoneLabel(tz)})`,
+  chartMaker: ({ tz } = {}) => `Realized, bot maker fills only, by settlement or sale date (${zoneLabel(tz)})`,
+  chartTaker: ({ tz } = {}) => `Realized, bot arbitrage fills only, by settlement or sale date (${zoneLabel(tz)})`,
+  chartYou: ({ tz } = {}) => `Realized, your own trades only, by settlement or sale date (${zoneLabel(tz)})`,
   // Analytics returns (per day, week or month)
   returns: 'Realized P&L by settlement date, your time zone, over starting balance adjusted for deposits and withdrawals',
   // Account

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatMoney } from '../../utils/format.js';
-import { MIN_SLOT_PX, barLabel, isSmall, scaleOf, shortLabel, stacks, strategyColor } from '../../utils/returns.js';
+import { MIN_SLOT_PX, barLabel, hasYou, isSmall, scaleOf, shortLabel, stacks, strategyColor, youPnl } from '../../utils/returns.js';
 import { dedupeTicks, indexTicks } from '../../utils/chart.js';
 import '../../styles/returns.css';
 
@@ -8,8 +8,8 @@ const H = 160;
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
 /**
- * Stacked bars per period on a zero line: one segment per strategy (server order), positive parts above, negative
- * below, a short tick at the total. Overlaid HTML buttons carry selection (arrow keys move, Enter opens `onOpen`).
+ * Stacked bars per period on a zero line: one segment per bot strategy (server order) and then yours ("You"), positive
+ * parts above, negative below, a short tick at the bot total (yours is not in it). Overlaid HTML buttons carry selection (arrow keys move, Enter opens `onOpen`).
  * Direction is position plus the signed figures, never colour alone. Small-sample bars are faded with a dotted outline
  * and a marker under the axis; the partial period has a dashed outline. The plot scrolls sideways when it needs
  * more than MIN_SLOT_PX per bar; the y gutter stays fixed.
@@ -43,11 +43,14 @@ export default function ReturnsBars({ periods, granularity, selected, onSelect, 
   }, []);
 
   if (n === 0) return null;
+  const anyYou = periods.some(hasYou);
   const total = periods.reduce((a, p) => a + (isNum(p.realized_pnl) ? p.realized_pnl : 0), 0);
   const best = periods.reduce((a, p) => (p.realized_pnl > a.realized_pnl ? p : a), periods[0]);
   const worst = periods.reduce((a, p) => (p.realized_pnl < a.realized_pnl ? p : a), periods[0]);
   const last = periods[n - 1];
-  const summary = `${granularity} returns, ${n} periods from ${shortLabel(periods[0], granularity)} to ${shortLabel(last, granularity)}. Latest ${formatMoney(last.realized_pnl, { sign: true })}. Best ${formatMoney(best.realized_pnl, { sign: true })}, worst ${formatMoney(worst.realized_pnl, { sign: true })}, total ${formatMoney(total, { sign: true })}.`;
+  const summary = `${granularity} returns, ${n} periods from ${shortLabel(periods[0], granularity)} to ${shortLabel(last, granularity)}. Latest ${formatMoney(last.realized_pnl, { sign: true })}. Best ${formatMoney(best.realized_pnl, { sign: true })}, worst ${formatMoney(worst.realized_pnl, { sign: true })}, total ${formatMoney(total, { sign: true })}.${
+    anyYou ? ` Those are the bot's figures; your trades total ${formatMoney(periods.reduce((a, p) => a + youPnl(p), 0), { sign: true })}.` : ''
+  }`;
 
   const yTicks = dedupeTicks(
     [
@@ -106,6 +109,12 @@ export default function ReturnsBars({ periods, granularity, selected, onSelect, 
                 const bottom = y(Math.min(from, to));
                 return <rect key={k} x={i + 0.14} width={0.72} y={top} height={Math.max(0.5, bottom - top)} fill={strategyColor(ki)} />;
               });
+              // Yours sits outside the bot segments and is never faded by the bot's sample size.
+              const own = youPnl(p);
+              const ownFrom = own > 0 ? up : down;
+              const ownRect = own !== 0 && (
+                <rect x={i + 0.14} width={0.72} y={y(Math.max(ownFrom, ownFrom + own))} height={Math.max(0.5, Math.abs(y(ownFrom) - y(ownFrom + own)))} className="rt-you" />
+              );
               const s = stacks(p);
               const hasBar = s.pos > 0 || s.neg < 0;
               const tot = isNum(p.realized_pnl) ? p.realized_pnl : 0;
@@ -120,6 +129,7 @@ export default function ReturnsBars({ periods, granularity, selected, onSelect, 
                   {hasBar ? (
                     <>
                       <g className="rt-segs">{segs}</g>
+                      {ownRect}
                       {(small || p.partial) && (
                         <rect
                           x={i + 0.14}
@@ -160,7 +170,7 @@ export default function ReturnsBars({ periods, granularity, selected, onSelect, 
                 tabIndex={i === sel ? 0 : -1}
                 className="rt-hit"
                 style={{ left: `${(i / n) * 100}%`, width: `${100 / n}%` }}
-                aria-label={barLabel(p, granularity)}
+                aria-label={barLabel(p, granularity, anyYou)}
                 data-testid="returns-bar"
                 onClick={() => (onOpenDay && i === sel ? onOpenDay(i) : onSelect(i))}
               />

@@ -2,6 +2,8 @@
 // push, account positions, and source-tagged Activity rows. Called from mock.js route(); returns a reply or null.
 // Nothing here is real: no subscription is stored anywhere, "push" just flips a flag.
 
+import { MOCK_SOLD_TICKER } from './mockAnalytics.js';
+
 const MIN = 60 * 1000;
 
 const ALERTS_SEED = (now, iso) =>
@@ -25,6 +27,15 @@ function extraActivity(now, iso) {
     { utc: iso(now - day - 4 * 60 * MIN), event: 'settle', ticker: 'KXNBAGAME-26OCT13NYKBOS-NYK', side: 'yes', price: 1, count: 10, cost: 5.8, source: 'you', strategy: null, note: 'manual trade settled: +$4.20' },
     { utc: iso(now - 2 * day - 60 * MIN), event: 'quote', ticker: 'KXDEMOA-26OCT13-T83', side: 'yes', price: 0.41, count: 16.2, cost: 6.64, source: 'bot', strategy: 'maker' },
     { utc: iso(now - 2 * day - 90 * MIN), event: 'error', ticker: 'KXDEMOD-26OCT13-B88.5', note: 'Kalshi returned HTTP 503', source: 'bot', strategy: 'maker' },
+  ];
+}
+
+/** The `fills` list of GET /api/activity: one ordinary bot fill and the owner's sale of bot contracts (synthetic). */
+export function activityFills(now, iso) {
+  const day = 24 * 60 * MIN;
+  return [
+    { fill_id: 'act-sale-1', ts: iso(now - 40 * MIN), ticker: MOCK_SOLD_TICKER, side: 'yes', action: 'sell', price: 0.7, count: 10, fee: 0.1, kind: 'taker', env: 'demo', source: 'you', strategy: null, closes: { count: 10, side: 'no', price: 0.3, source: 'bot' } },
+    { fill_id: 'act-bot-1', ts: iso(now - day), ticker: MOCK_SOLD_TICKER, side: 'no', action: 'buy', price: 0.9, count: 10, fee: 0, kind: 'maker', env: 'demo', source: 'bot', strategy: 'maker', closes: null },
   ];
 }
 

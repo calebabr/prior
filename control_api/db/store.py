@@ -405,6 +405,25 @@ class Store(abc.ABC):
         serve as "previous" once. ``key`` is an opaque hashed id (no raw IP / username). ValueError on bad input."""
         raise NotImplementedError("ratelimit_hit")
 
+    # ---- counted upserts (not abstract). (new, changed existing); changed is None when a store cannot tell, and
+    # callers then treat the write as a change. Same writes as upsert_fills / upsert_settlements.
+    async def upsert_fills_counted(self, fills: Iterable[dict]) -> tuple[int, int | None]:
+        return await self.upsert_fills(fills), None
+
+    async def upsert_settlements_counted(self, rows: Iterable[dict]) -> tuple[int, int | None]:
+        return await self.upsert_settlements(rows), None
+
+    # ---- owner-exit rebuy block (not abstract: a store without it raises, which the runner treats as a failed read)
+    async def get_exit_blocks(self, env: str) -> list[str]:
+        """The stored blocked tickers of env "demo" / "live" (sorted); [] when none or an older doc. ValueError on
+        a bad env."""
+        raise NotImplementedError("get_exit_blocks")
+
+    async def save_exit_blocks(self, env: str, tickers: Iterable[str]) -> list[str]:
+        """Replace env's stored blocked tickers (normalized: strings only, sorted, at most EXIT_BLOCKS_MAX). Returns
+        what was stored."""
+        raise NotImplementedError("save_exit_blocks")
+
 
 # ------------------------------------------------------------------ shared validation
 def _validate_state(desired: str | None, mode: str | None,
@@ -525,6 +544,7 @@ class MemoryStore(Store):
         self._lock = asyncio.Lock()
         self._state: dict | None = None
         self._cloud: dict | None = None
+        self._exit_blocks: dict[str, dict] = {}       # env -> {tickers, updated_utc}
         self._config_versions: list[dict] = []
         self._heartbeats: list[dict] = []
         self._journal: dict[str, dict] = {}          # row_hash -> doc
@@ -679,6 +699,39 @@ class MemoryStore(Store):
         return [S.with_snapshot_env(self._clean(d)) for d in self._newest_seq(docs)[:max(0, int(limit))]]
 
     # ---- fills
+    @staticmethod
+    def _merge_changes(old: dict, doc: dict) -> bool:
+        """True when merging `doc` into `old` ($set semantics) changes a field."""
+        return any(k not in old or old[k] != v for k, v in doc.items())
+
+    async def upsert_fills_counted(self, fills: Iterable[dict]) -> tuple[int, int | None]:
+        n = changed = 0
+        async with self._lock:
+            for f in fills:
+                doc = S.prepare_fill(f)
+                old = self._fills.get(doc["fill_id"])
+                if old is None:
+                    self._fills[doc["fill_id"]] = self._stamp(doc)
+                    n += 1
+                elif self._merge_changes(old, doc):
+                    old.update(doc)
+                    changed += 1
+        return n, changed
+
+    async def upsert_settlements_counted(self, rows: Iterable[dict]) -> tuple[int, int | None]:
+        n = changed = 0
+        async with self._lock:
+            for r in rows:
+                doc = S.prepare_settlement(r)
+                old = self._settlements.get(doc["ticker"])
+                if old is None:
+                    self._settlements[doc["ticker"]] = self._stamp(doc)
+                    n += 1
+                elif self._merge_changes(old, doc):
+                    old.update(doc)
+                    changed += 1
+        return n, changed
+
     async def upsert_fills(self, fills: Iterable[dict]) -> int:
         n = 0
         async with self._lock:
@@ -1151,6 +1204,18 @@ class MemoryStore(Store):
             self._revoked.pop(str(jti), None)
             return False
         return True
+
+    # ---- owner-exit rebuy block
+    async def get_exit_blocks(self, env: str) -> list[str]:
+        env = S.exit_block_env(env)
+        return S.exit_block_tickers((self._exit_blocks.get(env) or {}).get("tickers"))
+
+    async def save_exit_blocks(self, env: str, tickers: Iterable[str]) -> list[str]:
+        env = S.exit_block_env(env)
+        clean = S.exit_block_tickers(list(tickers or ()))
+        async with self._lock:
+            self._exit_blocks[env] = {"tickers": list(clean), "updated_utc": S.utcnow()}
+        return list(clean)
 
     # ---- shared rate-limit counters
     async def ratelimit_hit(self, key: str, window_index: int, window_s: float) -> tuple[int, int]:

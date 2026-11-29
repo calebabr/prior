@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { dayPath } from '../../utils/day.js';
 import { DASH, formatMoney, formatPeriodReturn, num } from '../../utils/format.js';
 import { signCls } from '../../utils/analytics.js';
-import { isSmall, periodTitle, reasonText, strategyLabel } from '../../utils/returns.js';
+import { hasYou, isSmall, periodTitle, reasonText, strategyLabel, youPnl } from '../../utils/returns.js';
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -19,12 +19,14 @@ export function ReturnCell({ period }) {
 
 /**
  * Accessible table alternative to the bars (also the screen-reader and print view): one row per period, newest
- * first, one column per strategy the server sent, and a Fills button that opens the same sheet as a bar tap.
+ * first, one column per bot strategy the server sent, a You column when you traded (the total and the percent stay
+ * bot only), and a Fills button that opens the same sheet as a bar tap.
  */
 export default function ReturnsTable({ periods, granularity, onOpen, dayLink = false }) {
   const keys = [];
   for (const p of periods) for (const k of Object.keys(p.by_strategy || {})) if (!keys.includes(k)) keys.push(k);
   const rows = periods.map((p, i) => ({ p, i })).reverse();
+  const anyYou = periods.some(hasYou);
   return (
     <div className="rt-tablewrap" data-testid="returns-table">
       <table className="rt-table">
@@ -37,9 +39,10 @@ export default function ReturnsTable({ periods, granularity, onOpen, dayLink = f
                 {strategyLabel(k)}
               </th>
             ))}
-            <th scope="col" className="num">Total</th>
+            <th scope="col" className="num">{anyYou ? 'Bot Total' : 'Total'}</th>
+            {anyYou && <th scope="col" className="num">You</th>}
             <th scope="col" className="num">Fills</th>
-            <th scope="col" className="num">Return</th>
+            <th scope="col" className="num">{anyYou ? 'Bot Return' : 'Return'}</th>
             <th scope="col">
               <span className="sr-only">Details</span>
             </th>
@@ -61,6 +64,7 @@ export default function ReturnsTable({ periods, granularity, onOpen, dayLink = f
                 );
               })}
               <td className={`num ${signCls(p.realized_pnl)}`}>{formatMoney(p.realized_pnl, { sign: true })}</td>
+              {anyYou && <td className={`num ${signCls(youPnl(p))}`}>{formatMoney(youPnl(p), { sign: true })}</td>}
               <td className="num">{num(p.settled_fills)}</td>
               <td className="num">
                 <ReturnCell period={p} />

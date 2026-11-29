@@ -349,7 +349,8 @@ async def contention(ctx: Ctx) -> dict:
                chk(f"peak memory under {MEMORY_BUDGET_MB:.0f} MB", peak is not None and peak < MEMORY_BUDGET_MB,
                    f"peak {peak} MB" if peak is not None else "psutil missing: memory not measured")]
     return result("contention", checks, {"rounds": per_round, "stop": stop_s, "peak_rss_mb": peak,
-                                         "passes_started": stats.get("passes_started")})
+                                         "passes_started": stats.get("passes_started"),
+                                         "exit_watch": stats.get("exit_watch")})   # rebuy-block watcher activity
 
 
 # ---------------------------------------------------------------- (f) soak of the runner loop

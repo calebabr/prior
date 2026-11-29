@@ -124,16 +124,48 @@ def journal_env(row: dict, windows: list[tuple[datetime, datetime, str]]) -> str
     return modes.pop() if len(modes) == 1 else None
 
 
-def _fill_row(f: dict) -> dict:
+def _fill_row(f: dict, book=None) -> dict:
+    """One Activity fill row. `book` (an exits.ExitBook over enough history) gives `closes` and the direction:
+    action is "sell" only when the fill wholly closes contracts held (Kalshi's own `action` is not a direction:
+    the bot buying NO is action sell), else "buy"."""
+    from ..services import exits
     from ..services import pnl as pnlsvc
     src, sid = strat.fill_label(f)
     side = pnlsvc.fill_side(f)
     ts = f.get("ts")
+    count = pnlsvc.fill_count(f)
+    fid = exits.fill_key(f)
+    closes = book.closes_view(fid) if book is not None and fid else None
+    wholly = closes is not None and book.closing.get(fid, 0.0) >= count - exits.EPS
     return {"fill_id": f.get("fill_id"), "ts": ts.isoformat() if isinstance(ts, datetime) else ts,
-            "ticker": f.get("ticker") or f.get("market_ticker"), "side": side, "action": f.get("action") or "buy",
-            "price": pnlsvc.fill_price(f, side) if side else None, "count": pnlsvc.fill_count(f),
+            "ticker": f.get("ticker") or f.get("market_ticker"), "side": side, "action": "sell" if wholly else "buy",
+            "price": pnlsvc.fill_price(f, side) if side else None, "count": count,
             "fee": pnlsvc._f(f.get("fee_cost")), "kind": "taker" if f.get("is_taker") else "maker",
-            "env": fill_env(f), "source": src, "strategy": sid}
+            "env": fill_env(f), "source": src, "strategy": sid, "closes": closes}
+
+
+EXIT_LOOKBACK = timedelta(days=35)        # an owner sale is matched against lots filled up to this long before it
+EXIT_READ_LIMIT = 20000
+
+
+async def _exit_book(store, fills: list[dict], ev: str, until: datetime | None):
+    """An ExitBook for the shown fills, or None. Only owner fills can close (services/exits.py), so with none
+    shown nothing is read. Otherwise ONE soft, projected, bounded read reaches EXIT_LOOKBACK before the oldest
+    shown owner fill so their lots are found; a failed read falls back to the fills at hand (fail safe: fewer
+    matches, never invented ones)."""
+    from ..services import exits
+    owner = [f for f in fills if strat.fill_label(f)[0] == strat.YOU]
+    if not owner:
+        return None
+    tss = [t for t in (exits.fill_ts(f) for f in owner) if t is not None]
+    hist = fills
+    if tss:
+        more = await _soft(store.list_fills(since=min(tss) - EXIT_LOOKBACK, until=until, limit=EXIT_READ_LIMIT,
+                                            fields=FILL_VIEW))
+        if more:
+            hist = more if ev == "all" else [f for f in more if fill_env(f) == ev]
+    from .analytics import _cpu                 # CPU work off the event loop (the analytics worker; Stop-safe)
+    return await _cpu(exits.match_exits, [dict(f, env=fill_env(f)) for f in hist])
 
 
 @router.get("/activity")
@@ -172,7 +204,8 @@ async def activity(request: Request, limit: int = Query(100, ge=1, le=1000),
     fills = _after(await _soft(store.list_fills(since=s, until=until, limit=fetch, fields=FILL_VIEW)), s)
     if ev != "all":
         fills = [f for f in fills if fill_env(f) == ev]
-    frows = [_fill_row(f) for f in fills[:limit]]
+    book = await _exit_book(store, fills[:limit], ev, until)
+    frows = [_fill_row(f, book) for f in fills[:limit]]
     if source:
         frows = [f for f in frows if f["source"] == source]
     in_period: set[str] | None = None

@@ -94,7 +94,8 @@ async def amain(a) -> int:
         label, where = "demo deploy", base
     else:
         server = LocalServer(cfg["rows"], cfg["pass_seconds"],
-                             extra_args=(["--switch-interval", str(a.switch_interval)] if a.switch_interval else None))
+                             extra_args=((["--switch-interval", str(a.switch_interval)] if a.switch_interval else [])
+                                         + ["--exit-watch", a.exit_watch, "--exit-watch-every", str(a.exit_watch_every)]))
         print(f"starting the local API (seeding {cfg['rows']} fills)...", flush=True)
         info = await asyncio.to_thread(server.start)
         secrets += [info["token"], info["tick_token"]] + [v for u in info["users"].values() for v in u.values()]
@@ -145,6 +146,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rounds", type=int)
     ap.add_argument("--switch-interval", dest="switch_interval", type=float,
                     help="diagnostic: set the local server's sys.setswitchinterval (tests GIL starvation of Stop)")
+    ap.add_argument("--exit-watch", dest="exit_watch", choices=("off", "on", "worst"), default="on",
+                    help="local: the rebuy-block sale watcher off, on, or worst (full re-read every tick)")
+    ap.add_argument("--exit-watch-every", dest="exit_watch_every", type=float, default=60.0,
+                    help="local: watcher cadence in seconds (prod: 60; use ~1 to exercise it in a short run)")
     ap.add_argument("--out-dir", default=str(ROOT / "docs" / "load-tests"))
     a = ap.parse_args(argv)
     return asyncio.run(amain(a))

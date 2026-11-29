@@ -150,6 +150,36 @@ async def build(args, sock_port: int):
     alerts_routes.RATE_LIMITS["push_subscribe"] = (args.push_rate_limit, 60.0)   # see README: cap race, not limiter
     if args.fast_passes:
         Runner.next_due_utc = lambda self: None          # a pass whenever a tick finds none running
+    # rebuy-block sale watcher (runner.EXIT_WATCH_EVERY_S, 60 s in production): off, on at a faster cadence, or
+    # "worst" = every tick re-reads the stored fills, re-matches and marks the /status P&L stale (the cost before W3-1)
+    from control_api import runner as runmod
+    if args.exit_watch == "off":
+        runmod.EXIT_WATCH_EVERY_S = 10 ** 9
+    else:
+        runmod.EXIT_WATCH_EVERY_S = args.exit_watch_every
+    if args.exit_watch == "worst":
+        orig_tick = Runner.exit_watch_tick
+
+        async def worst_tick(self, **kw):
+            self._exit_block_dirty.update(("demo", "live"))
+            self._pnl_gen += 1
+            return await orig_tick(self, **kw)
+        Runner.exit_watch_tick = worst_tick
+    watch = {"ticks_ran": 0, "computations": 0}
+    counted_tick = Runner.exit_watch_tick
+
+    async def count_tick(self, **kw):
+        res = await counted_tick(self, **kw)
+        if (res or {}).get("ran"):
+            watch["ticks_ran"] += 1
+        return res
+    Runner.exit_watch_tick = count_tick
+    orig_compute = runmod.exit_block_compute
+
+    def count_compute(*a, **k):
+        watch["computations"] += 1                       # one per stored-fills read + match
+        return orig_compute(*a, **k)
+    runmod.exit_block_compute = count_compute
     store = MemoryStore()
     await seed(store)
     counts = await seed_bulk(store, rows=args.rows, days=180)
@@ -173,7 +203,7 @@ async def build(args, sock_port: int):
                 "max_concurrent_passes": counter.max_active, "cancelled": list(kalshi.cancelled),
                 "resting_left": [o["order_id"] for o in kalshi.get_orders()],
                 "stop_flag_file": Path(ms.KILL).exists(), "rss_mb": _rss_mb(),
-                "threads": threading.active_count()}
+                "threads": threading.active_count(), "exit_watch": dict(watch)}
 
     @app.post("/__loadtest/reset")
     async def reset(request: Request) -> dict:
@@ -195,6 +225,9 @@ def main() -> None:
     ap.add_argument("--no-fast-passes", dest="fast_passes", action="store_false",
                     help="keep the real poll_minutes schedule (default: a tick starts a pass whenever none runs)")
     ap.add_argument("--push-rate-limit", type=int, default=1000, help="push_subscribe requests/min (prod: 10)")
+    ap.add_argument("--exit-watch", choices=("off", "on", "worst"), default="on",
+                    help="rebuy-block sale watcher: off, on (default) or worst (full re-read every tick)")
+    ap.add_argument("--exit-watch-every", type=float, default=60.0, help="watcher cadence in seconds (prod: 60)")
     ap.add_argument("--switch-interval", type=float, default=None,
                     help="diagnostic: sys.setswitchinterval(seconds) to test GIL starvation (default: Python's 0.005)")
     args = ap.parse_args()

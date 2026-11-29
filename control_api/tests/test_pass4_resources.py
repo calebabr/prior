@@ -10,6 +10,7 @@ import pytest
 
 from control_api import runner as runmod
 from control_api.routes import config as config_routes
+from control_api.services import pnl as pnlsvc
 from control_api.tests.conftest import FAKE_BASELINE
 
 pytestmark = pytest.mark.asyncio
@@ -49,7 +50,10 @@ async def test_status_and_markets_serve_cached_fill_quality(env, monkeypatch):
     real = store.list_fills
 
     async def counting(**kw):
-        store.fill_reads += 1
+        # early exits: with nothing settled, P&L may run ONE small probe (two projected fields) for owner fills;
+        # only a full fill read counts against the S-23 rule
+        if tuple(kw.get("fields") or ()) != pnlsvc.PROBE_FIELDS:
+            store.fill_reads += 1
         return await real(**kw)
     monkeypatch.setattr(store, "list_fills", counting)
     await env.runner.refresh_fill_quality()
@@ -60,7 +64,8 @@ async def test_status_and_markets_serve_cached_fill_quality(env, monkeypatch):
     assert st["fill_quality"] == {"n": 0, "trade_through_share": None, "avg_move_60m_c": None,
                                   "baseline": FAKE_BASELINE}
     assert mk["fill_quality"]["n"] == 0 and all(m["fill_quality"]["n"] == 0 for m in mk["markets"])
-    # /status still reads fills for P&L only when settlements exist (none here); /markets reads none
+    # /status does a full fill read for P&L only when settlements exist or the owner has a fill in the window (an
+    # early exit; neither here); /markets reads none
     assert store.fill_reads == before
 
 

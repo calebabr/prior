@@ -11,6 +11,14 @@
 .segmented button + button { border-left: 1px solid var(--border); }
 .segmented button:disabled { opacity: 0.4; cursor: not-allowed; }
 .segmented.compact button { min-height: var(--tap); font-size: 0.8125rem; }
+/* P&L chart tabs: "Cumulative" needs more room than "You"; two rows on the narrower phones. */
+.segmented.pnl-tabs { grid-template-columns: 1.45fr 1fr 1fr 1fr; }
+.segmented.pnl-tabs button { min-width: 0; padding: 0 2px; }
+@media (max-width: 389px) {
+  .segmented.pnl-tabs { grid-template-columns: 1fr 1fr; }
+  .segmented.pnl-tabs button:nth-child(3) { border-left: 0; }
+  .segmented.pnl-tabs button:nth-child(n + 3) { border-top: 1px solid var(--border); }
+}
 
 /* Totals: 2 x 3 grid, P&L largest. */
 .an-totals dd { font-size: 1.1875rem; font-weight: 600; letter-spacing: -0.01em; }
@@ -145,6 +153,7 @@
 .mt-trade-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .mt-trade-top .left { display: inline-flex; gap: 6px; align-items: center; }
 .mt-title { margin: 4px 0 2px; font-weight: 500; overflow-wrap: anywhere; }
+.mt-trade .trade-meta a { display: flex; flex-basis: 100%; align-items: center; min-height: var(--tap); }
 .mt-note { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 6px; }
 .mt-note-text { margin: 0; font-size: 0.875rem; font-style: italic; color: var(--muted); overflow-wrap: anywhere; }
 .mt-note-form input { width: 100%; }

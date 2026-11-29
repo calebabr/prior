@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
@@ -45,6 +46,11 @@ META = "meta"
 RELEASES = "releases"
 # Store-backed rate limits (Sprint 3 item 2): one tiny doc per (hashed bucket+key, fixed window); TTL on expires_at.
 RATE_LIMITS = "rate_limits"
+# Owner-exit rebuy block (docs/API.md "Early exits"): one small doc per env ("demo" / "live"), {_id: env, tickers,
+# updated_utc}. Tickers only, bounded; a missing or older doc reads as empty. Additive: SCHEMA_VERSION stays 1.
+EXIT_BLOCKS = "exit_blocks"
+EXIT_BLOCKS_MAX = 500
+_EXIT_TICKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 RATE_LIMIT_KEY_MAX = 64
 RATE_LIMIT_MEMORY_MAX = 20_000            # MemoryStore guard (Atlas expires the docs itself)
 LEASE_ID = "leader"                       # the single runner_lease doc
@@ -57,7 +63,7 @@ RELEASE_DECISIONS = ("approved", "rejected")
 COLLECTIONS = (STATE, CLOUD_SETTINGS, CONFIG_VERSIONS, HEARTBEATS, JOURNAL_ROWS, ACCOUNT_SNAPSHOTS,
                FILLS, MONITOR_SUMMARIES, AUDIT_LOG, USERS, REVOKED_TOKENS, SETTLEMENTS, ARB_OPPORTUNITIES,
                QUOTE_EPISODES, ALERT_HISTORY, PUSH_SUBSCRIPTIONS, RUNNER_LEASE, HANDOVER_NONCES, META, RELEASES,
-               SHADOW_EPISODES, SHADOW_PASSES, PERIODS, CASH_FLOWS, RECON_REPORTS, RATE_LIMITS)
+               SHADOW_EPISODES, SHADOW_PASSES, PERIODS, CASH_FLOWS, RECON_REPORTS, RATE_LIMITS, EXIT_BLOCKS)
 
 # Daily reconciliation against Kalshi (services/kalshi_recon.py): one report per (mode, local day), replaced when the
 # same day is checked again. Read-only data about the books; no secrets. Additive change: SCHEMA_VERSION stays 1.
@@ -614,3 +620,21 @@ RELEASE_DOC = {"id": "uuid hex (unique)", "version": "str", "commit": "str", "su
 
 def retention_cutoff(now: datetime | None = None) -> datetime:
     return (now or utcnow()) - timedelta(days=RETENTION_DAYS)
+
+
+def exit_block_env(env: Any) -> str:
+    """The env of an exit_blocks doc; ValueError for anything but demo / live."""
+    if env not in MODE_VALUES:
+        raise ValueError(f"env must be one of {MODE_VALUES}")
+    return str(env)
+
+
+def exit_block_tickers(tickers: Any) -> list[str]:
+    """Sorted unique ticker strings (other values dropped), at most EXIT_BLOCKS_MAX. Never raises."""
+    if not isinstance(tickers, (list, tuple, set, frozenset)):
+        return []                                  # an older or odd doc reads as empty
+    try:
+        out = {str(t) for t in tickers if isinstance(t, str) and _EXIT_TICKER_RE.match(t)}
+    except TypeError:
+        return []
+    return sorted(out)[:EXIT_BLOCKS_MAX]

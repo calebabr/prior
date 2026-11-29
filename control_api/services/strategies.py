@@ -223,8 +223,16 @@ def ticker_sources(fills: Iterable[dict]) -> dict[str, set[str]]:
 
 
 def ticker_labels(fills: Iterable[dict]) -> dict[str, dict]:
-    """ticker -> {sources, strategies, by_source: {source: net contracts per side}} from fills."""
+    """ticker -> {sources, strategies, count: {(source, strategy, side): net contracts held}} from fills.
+
+    Net holdings by OUTCOME side (services/exits.py): Kalshi V2 `action` is not a direction (the bot buying NO is
+    `action: sell`), and a fill opposite to contracts held nets them away (YES against NO). The counts are the
+    contracts still held after that netting, per lot owner. A market the exit match cannot read (a legacy fill with
+    no outcome_side and action sell, an unusable count, ...) keeps the old per-fill count, signed by action."""
+    from . import exits
     from . import pnl as pnlsvc
+    fills = [f for f in fills if isinstance(f, dict)]
+    book = exits.match_exits(fills, holdings=True)
     out: dict[str, dict] = {}
     for f in fills:
         t = str(f.get("ticker") or f.get("market_ticker") or "")
@@ -236,7 +244,15 @@ def ticker_labels(fills: Iterable[dict]) -> dict[str, dict]:
         e["sources"].add(src)
         if sid:
             e["strategies"].add(sid)
-        key = (src, sid, side)
-        sign = -1.0 if str(f.get("action") or "buy") == "sell" else 1.0
-        e["count"][key] = e["count"].get(key, 0.0) + sign * pnlsvc.fill_count(f)
+        if (f.get("env") or None, t) in book.skipped:
+            key = (src, sid, side)
+            sign = -1.0 if str(f.get("action") or "buy") == "sell" else 1.0
+            e["count"][key] = e["count"].get(key, 0.0) + sign * pnlsvc.fill_count(f)
+    for (_env, t), lots in book.holdings.items():
+        e = out.get(t)
+        if e is None:
+            continue
+        for lot in lots:
+            key = (lot.source, lot.strategy, lot.side)
+            e["count"][key] = e["count"].get(key, 0.0) + lot.remaining
     return out

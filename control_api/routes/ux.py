@@ -276,7 +276,8 @@ async def account_positions(request: Request, user: dict = Depends(current_user)
             STORE_TIMEOUT_S)
     except Exception:  # noqa: BLE001
         fills = []
-    labels = strat.ticker_labels([f for f in fills if not f.get("env") or f.get("env") == mode])
+    from .analytics import _cpu               # EE-5: the exit match runs on the analytics worker, off the event loop
+    labels = await _cpu(strat.ticker_labels, [f for f in fills if not f.get("env") or f.get("env") == mode])
     rows = _position_rows(positions, info, labels) + _order_rows(orders, info)
     cache[mode] = (time.monotonic(), rows)
     request.app.state.account_cache = cache

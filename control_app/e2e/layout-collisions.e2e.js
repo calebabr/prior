@@ -63,6 +63,9 @@ function auditInPage({ smallOk, labelTargets = false }) {
     return `${el.tagName.toLowerCase()}${cls ? '.' + cls : ''}${id ? `[data-testid=${id}]` : ''}`;
   };
   const visible = (el) => {
+    // The body of a closed <details> is not painted, yet Chromium still reports boxes for it.
+    const shut = el.closest('details:not([open])');
+    if (shut && el !== shut && !el.closest('summary')) return false;
     for (let p = el; p && p !== document.documentElement; p = p.parentElement) {
       const cs = getComputedStyle(p);
       if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
@@ -850,4 +853,90 @@ for (const width of WIDTHS) {
     );
     expect(again.map((f) => `${f.kind} ${f.selector} (${f.detail})`)).toEqual([]);
   });
+}
+
+// Early sales: the "Not rebuying" line on Home (closed and open), sale rows on Activity, Trade History and My Trades,
+// the P&L chart's four tabs (with and without your trades), and the return bars, table and sheet with a You segment.
+// Every view is audited at every scroll position, at every width, with and without the status-bar inset.
+const EXIT_SCENARIOS = [
+  { id: 'exits', mock: '' },
+  { id: 'exit-blocked', mock: 'exit-blocked' },
+  { id: 'exit-my-fail', mock: 'my-trades-fail' },
+];
+
+for (const scenario of EXIT_SCENARIOS) {
+  for (const width of WIDTHS) {
+    test(`layout collisions: ${scenario.id} (early sales) at ${width}px`, async ({ page }) => {
+      test.setTimeout(240_000);
+      await page.setViewportSize({ width, height: 740 });
+      await page.addInitScript((s) => {
+        try { window.sessionStorage.setItem('keel.mock', s); } catch { /* storage may be blocked */ }
+      }, scenario.mock);
+      await login(page);
+      const findings = [];
+      const record = collector(page, scenario.id, width, findings);
+      const scan = async (label) => {
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.waitForTimeout(150);
+        const height = await page.evaluate(() => document.documentElement.scrollHeight);
+        for (let y = 0; y < height; y += 360) {
+          await page.evaluate((to) => window.scrollTo(0, to), y);
+          await page.waitForTimeout(100);
+          await record(await page.evaluate(auditInPage, { smallOk: SMALL_OK, labelTargets: true }), label);
+        }
+      };
+      const chartTabs = () => page.getByRole('group', { name: 'Whose P&L to draw' });
+      for (const [safeTop, safeBottom] of [[0, 0], [47, 34]]) {
+        await insets(page, safeTop, safeBottom);
+        const tag = `${scenario.id}@safe${safeTop}`;
+        if (scenario.id === 'exit-blocked') {
+          await clientGo(page, '/');
+          const box = page.getByTestId('exit-blocked');
+          await expect(box.locator('summary')).toContainText('Not rebuying 3 markets you sold');
+          if ((await box.getAttribute('open')) === null) await box.locator('summary').click();
+          await expect(box.getByRole('listitem')).toHaveCount(3);
+          await scan(`${tag}:home-open`);
+          continue;
+        }
+        await clientGo(page, '/analytics');
+        for (const name of ['Cumulative', 'Maker', 'Taker', 'You']) {
+          const tab = chartTabs().getByRole('button', { name, exact: true });
+          await tab.scrollIntoViewIfNeeded();
+          await tab.click();
+          await expect(tab).toHaveAttribute('aria-pressed', 'true');
+          if (scenario.id === 'exit-my-fail' && (name === 'Cumulative' || name === 'You')) {
+            await expect(page.getByTestId('you-not-loaded')).toContainText('Your trades not loaded.', { timeout: 15_000 });
+          }
+          await scan(`${tag}:chart-${name}`);
+        }
+        if (scenario.id !== 'exits') continue;
+        await expect(page.getByTestId('returns-you')).toBeVisible();
+        await scan(`${tag}:returns-bars`);
+        await page.getByRole('button', { name: 'Show as table' }).click();
+        await expect(page.getByRole('columnheader', { name: 'You', exact: true })).toBeAttached();
+        await scan(`${tag}:returns-table`);
+        await page.getByRole('button', { name: 'Show as bars' }).click();
+
+        await clientGo(page, '/');
+        await expect(page.getByTestId('exit-blocked')).toContainText('Not rebuying 1 market you sold');
+        await scan(`${tag}:home`);
+
+        await clientGo(page, '/activity');
+        await page.getByRole('group', { name: 'Filter by source' }).getByRole('button', { name: 'You', exact: true }).click();
+        await expect(page.getByTestId('sale-lines').first()).toContainText('SOLD NO @ 30¢ × 10');
+        await scan(`${tag}:activity`);
+
+        await clientGo(page, '/analytics?tab=trades');
+        await expect(page.getByTestId('my-trades').getByTestId('sale-lines').first()).toBeVisible();
+        await scan(`${tag}:my-trades`);
+        await page.getByRole('button', { name: 'Bot + You' }).click();
+        await page.locator('details.filters > summary').click();
+        await page.locator('select[name="status"]').selectOption('closed');
+        await expect(page.getByRole('list', { name: 'Trades', exact: true }).getByTestId('exit-line').first()).toBeVisible();
+        await scan(`${tag}:trade-history`);
+      }
+      await insets(page, 0, 0);
+      report(scenario.id, width, findings);
+    });
+  }
 }

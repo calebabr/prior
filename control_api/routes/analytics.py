@@ -87,7 +87,7 @@ RATE_LIMITS = {"analytics_summary": (30, 60.0), "analytics_trades": (60, 60.0),
                "analytics_ledger": (20, 60.0), "analytics_returns": (20, 60.0)}   # per user, per minute
 _clock = time.monotonic                  # tests monkeypatch this
 _SERIES_RE = re.compile(r"^[A-Z0-9][A-Z0-9_.]{0,39}$")
-_CHOICES = {"env": an.ENVS, "side": ("yes", "no"), "kind": ("maker", "taker"), "status": ("settled", "open"),
+_CHOICES = {"env": an.ENVS, "side": ("yes", "no"), "kind": ("maker", "taker"), "status": ("settled", "open", "closed"),
             "result": ("win", "loss"), "source": ("bot", "you", "all"),
             "strategy": tuple(strat.STRATEGIES)}
 _POOL: ThreadPoolExecutor | None = None
@@ -931,7 +931,8 @@ async def analytics_trades_csv(request: Request, user: dict = Depends(current_us
     await _rate_limit(request, user, "analytics_trades")
     days, env, flt = _filters(request)
     hits = await _hits(request, days, env, flt)
-    body = an.trades_csv([an.public_trade(r) for r in hits[:an.CSV_MAX_ROWS]])
+    # research export: status / result / pnl stay held-to-settlement (early exits are a money view only)
+    body = an.trades_csv([an.public_trade(r, research=True) for r in hits[:an.CSV_MAX_ROWS]])
     name = f"trades-{datetime.now(timezone.utc):%Y-%m-%d}.csv"
     return Response(content=body.encode("utf-8"), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"',

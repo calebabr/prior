@@ -179,12 +179,27 @@ async def test_a_fills_sync_marks_the_value_stale(env, frozen, clock):
     env.runner.store = cs = CountingStore(env.store)
     await env.runner.pnl_pair()
     gen = env.runner._pnl_gen
-    env.runner._fetch_fills_sync = lambda mode, since: ([], [])         # a sync that writes nothing new
+    new = _fill("N9", "KXDEMOB-5", ts=FROZEN - timedelta(days=1), price=0.2)
+    env.runner._fetch_fills_sync = lambda mode, since: ([dict(new)], [])  # a sync that writes a new fill
     assert (await env.runner.sync_fills("demo", force=True))["synced"] is True
     assert env.runner._pnl_gen > gen
     await env.runner.pnl_pair()                                         # inside the TTL, but stale: refresh starts
     await _drain(env.runner)
     assert cs.reads == 2
+
+
+async def test_a_fills_sync_that_writes_nothing_keeps_the_value(env, frozen, clock):
+    """W3-1: a sync that stores nothing new or changed leaves the cached value fresh (the stored data is the same)."""
+    await _seed(env.store)
+    env.runner.store = cs = CountingStore(env.store)
+    await env.runner.pnl_pair()
+    gen = env.runner._pnl_gen
+    env.runner._fetch_fills_sync = lambda mode, since: ([], [])
+    assert (await env.runner.sync_fills("demo", force=True))["synced"] is True
+    assert env.runner._pnl_gen == gen
+    await env.runner.pnl_pair()
+    await _drain(env.runner)
+    assert cs.reads == 1
 
 
 async def test_a_mode_switch_never_serves_the_other_modes_value(env, frozen, clock):

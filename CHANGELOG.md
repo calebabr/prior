@@ -3,7 +3,8 @@
 ## Unreleased - Early sales, your trades on the charts
 - A sale before settlement now counts when you make it, on the row that held the contracts, and trade lists show it as sold. Totals are unchanged; edge and win-rate views stay held to settlement.
 - The P&L chart has Cumulative, Maker, Taker and You tabs, and the return bars include your own trades (the percentage stays bot only).
-- The bot no longer rebuys a market you sold it out of until it settles, and Home lists those markets. A bid already resting when you sell can still fill before the next pass.
+- The bot no longer rebuys a market you sold it out of until it settles, and Home lists those markets.
+- The bot now notices your sale within about a minute and cancels its own resting bids in that market (a bid can still fill before then), and it remembers the markets it will not rebuy across restarts and server handovers.
 
 ## Unreleased - Matching totals, your own trades, and clearer live screens
 - Home shows an account card whose total matches Kalshi's: cash, positions at market value, the amount paid, and the unrealized figure until settlement. Your own open trades now appear on the "You" row and the Account page.

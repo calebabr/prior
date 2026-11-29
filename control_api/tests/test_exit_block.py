@@ -262,11 +262,11 @@ async def test_truncated_read_keeps_known_blocks(settings, demo_keys, strat, mon
     assert "truncated" in r.exit_block_state["demo"]["error"]
 
 
-async def test_clean_read_drops_a_market_whose_fills_aged_out(settings, demo_keys, strat):
+async def test_only_a_settlement_unblocks_not_fills_ageing_out(settings, demo_keys, strat):
     r = await _runner(settings)
     r._exit_blocked["demo"] = frozenset({TK2})                  # known from before, no longer in any stored fill
     await _seed(r, owner_sale())
-    assert await r.refresh_exit_block("demo") == frozenset({TK})
+    assert await r.refresh_exit_block("demo") == frozenset({TK, TK2})   # wave 3: union; only a settlement unblocks
 
 
 async def test_hanging_read_is_bounded_and_the_pass_still_runs(settings, demo_keys, strat, monkeypatch):
@@ -338,6 +338,7 @@ async def test_fresh_sync_runs_before_the_stored_read(settings, demo_keys, strat
 async def test_refresh_already_running_is_not_waited_for(settings, demo_keys, strat):
     r = await _runner(settings)
     r._exit_blocked["demo"] = frozenset({TK})
+    r._exit_block_loaded.add("demo")                           # the stored set is already loaded
     async with r._exit_block_lock:
         t0 = time.monotonic()
         assert await r.refresh_exit_block("demo") == frozenset({TK})

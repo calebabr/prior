@@ -144,6 +144,13 @@ EXIT_BLOCK_SETTLEMENTS_MAX = 5000
 EXIT_BLOCK_CANCEL_TIMEOUT_S = 10.0  # the runner's own cancel of blocked bids after a pass that failed or timed out
 EXIT_BLOCK_ARB_REFRESH_S = 600.0    # an executing arb scan refreshes the set if no refresh ran for this long
 EXIT_BLOCK_STATUS_MAX = 200         # tickers listed on GET /api/status
+EXIT_BLOCK_MAX = 500                # blocked tickers kept per env (memory and store; schemas.EXIT_BLOCKS_MAX)
+EXIT_BLOCK_STORE_TIMEOUT_S = 3.0    # each load / save of the persisted set (exit_blocks collection)
+# Sale watcher (wave 3): while the maker or an executing arbitrage runs, the leader refreshes the set about every
+# EXIT_WATCH_EVERY_S and cancels the bot's resting mm- bids on a newly blocked market at once (reads and cancels only),
+# on its own one-worker pool. A market blocked while a pass runs is cancelled again once that pass has ended.
+EXIT_WATCH_EVERY_S = 60.0
+EXIT_WATCH_BUDGET_S = 25.0          # one whole watcher tick (refresh <= EXIT_BLOCK_BUDGET_S + cancel bound)
 _ENV_KEYS = ("KALSHI_ENV", "MAKER_LIVE", "KALSHI_API_KEY_ID", "KALSHI_PRIVATE_KEY", "KALSHI_PRIVATE_KEY_PATH",
              "KALSHI_LIVE_CONFIRM", "KALSHI_BASE_URL", "ARB_LIVE")   # the runner never uses env ARB_LIVE
 _ENV_LOCK = threading.Lock()      # os.environ is process-global: one pass/monitor/factory at a time
@@ -778,9 +785,22 @@ class Runner:
         self._exit_block_lock = asyncio.Lock()              # one refresh at a time; never awaited by a waiter
         self._exit_block_mark: dict[str, tuple[int, float]] = {}   # env -> (fills generation, monotonic) of a clean read
         self._exit_block_tried: dict[str, float] = {}       # env -> monotonic start of the last refresh
+        # W3-1: envs where a sync stored something that can change the set since the last computation started
+        self._exit_block_dirty: set[str] = set()
         self._exit_block_clean: set[str] = set()           # envs with at least one clean computation (this process)
         self._exit_block_warned: set[str] = set()          # envs already alerted "block may be incomplete"
         self._exit_block_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="exitblock")
+        # persisted set (wave 3): envs whose stored set was read in this leadership, what the store holds, saves running
+        self._exit_block_loaded: set[str] = set()
+        self._exit_block_saved: dict[str, frozenset] = {}
+        self._exit_block_saving: set[str] = set()
+        # sale watcher (wave 3): one tick at a time (never awaited by a waiter), its own pool, the markets still to
+        # be cleared per env (ticker -> pass count after which a successful cancel is final), and completed passes
+        self._exit_watch_lock = asyncio.Lock()
+        self._exit_watch_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="exitwatch")
+        self._exit_watch_pending: dict[str, dict[str, int]] = {}
+        self.exit_watch_state: dict = {"utc": None, "reason": None}
+        self._pass_seq = 0
         self._pass_blocked: frozenset = frozenset()         # the set the running order step applies
         self._pass_block_applied = False                    # set by the order-step thread when the hook took it
         self._pass_block_error: str | None = None           # set by the order-step thread when the hook failed
@@ -1037,8 +1057,13 @@ class Runner:
         self.mode = "live" if kept_live else "demo"
         self.arb_mode = "demo"
         self._state_seen_utc = seen
+        # rebuy block: a new leadership re-reads the persisted set before its first order step or arbitrage set
+        self._exit_block_loaded.clear()
+        self._exit_block_mark.clear()
         self._leader_ready = True
         self._ready_mark = lease_mark
+        if self.fills_on_demand:                          # with the background loops: warm it now (bounded)
+            self._spawn(self.refresh_exit_block(self.mode, why="leader"))
         log.warning("leader (generation %s): desired=%s mode=%s", self.lease.generation, self.desired, self.mode)
         if self.desired == "stopped" and took_over:
             # S-53 (b): the previous holder may have left orders resting after a Stop it never saw (SIGKILL, an
@@ -1148,7 +1173,8 @@ class Runner:
                            asyncio.create_task(self._watchdog_loop(), name="runner-watchdog"),
                            asyncio.create_task(keepalive_loop(self), name="runner-keepalive"),
                            asyncio.create_task(self._arb_loop(), name="runner-arb"),
-                           asyncio.create_task(self._lease_loop(), name="runner-lease")]
+                           asyncio.create_task(self._lease_loop(), name="runner-lease"),
+                           asyncio.create_task(self._exit_watch_loop(), name="runner-exit-watch")]
             if getattr(self.settings, "shadow_enabled", False):
                 # kept out of self._tasks: shutdown cancels it without waiting. It idles while the cloud setting
                 # shadow_enabled is false, so the app can turn it on and off without a restart.
@@ -1204,7 +1230,7 @@ class Runner:
                     await asyncio.wait_for(self.lease.release(handover=None), min(SHUTDOWN_STORE_TIMEOUT_S, left))
         self._leader_ready = False
         for ex in (self._ct_executor, self._tel_executor, self._monitor_executor, self._arb_executor,
-                   self._shadow_executor, self._exit_block_executor):
+                   self._shadow_executor, self._exit_block_executor, self._exit_watch_executor):
             with contextlib.suppress(Exception):
                 ex.shutdown(wait=False, cancel_futures=True)
         with contextlib.suppress(Exception):       # last, and without cancelling a queued Stop cancel
@@ -1679,6 +1705,17 @@ class Runner:
         return self._fence_ok(min_remaining_s=self.pass_budget_s + FENCE_MARGIN_S)
 
     async def _pass(self, reason: str) -> None:
+        try:
+            await self._pass_body(reason)
+        finally:
+            self._pass_seq += 1
+            if any(self._exit_watch_pending.values()) and not self._shutting_down:
+                # a market blocked while this pass ran: clear its resting bids now that the pass is over (in the
+                # background; the pass and shutdown never wait for it)
+                with contextlib.suppress(Exception):
+                    self._spawn(self.exit_watch_tick(why="after_pass"))
+
+    async def _pass_body(self, reason: str) -> None:
         async with self._pass_lock:
             self.running_pass = True
             started = utcnow()
@@ -1828,10 +1865,22 @@ class Runner:
         env = _env_name(mode)
         known = self._exit_blocked.get(env, frozenset())
         if self._exit_block_lock.locked():
-            return known
+            if env in self._exit_block_loaded:
+                return known
+            # the stored set is not loaded yet in this leadership: wait (bounded) for the running refresh, which
+            # loads it, rather than trade on a set that may be short. Polled: no lock waiter can leak on a timeout.
+            loop = asyncio.get_running_loop()
+            end = loop.time() + EXIT_BLOCK_BUDGET_S
+            while self._exit_block_lock.locked() and loop.time() < end:
+                await asyncio.sleep(0.02)
+            if self._exit_block_lock.locked() or env in self._exit_block_loaded:
+                # W3-2: the refresh we waited for loaded and computed it: use its result (no second refresh)
+                return self._exit_blocked.get(env, frozenset())
+            known = self._exit_blocked.get(env, frozenset())
         self._exit_block_tried[env] = time.monotonic()
         try:
             async with self._exit_block_lock:
+                known = self._exit_blocked.get(env, frozenset())
                 return await asyncio.wait_for(self._refresh_exit_block_locked(mode, env, known, why),
                                               timeout=EXIT_BLOCK_BUDGET_S)
         except Exception as e:  # noqa: BLE001   (incl. the budget timeout)
@@ -1845,6 +1894,16 @@ class Runner:
         loop = asyncio.get_running_loop()
         end = loop.time() + EXIT_BLOCK_BUDGET_S
         problems: list[str] = []
+        # 0) the persisted set (once per leadership; a failed load is retried by the next refresh)
+        loaded_now = False
+        if env not in self._exit_block_loaded:
+            stored = await self._load_exit_blocks(env)
+            if stored is not None:
+                loaded_now = True
+                known = frozenset(known | stored)
+                self._exit_blocked[env] = known
+            else:
+                problems.append("stored set unreadable")
         # 1) fresh read: the normal fills sync (single-flight, telemetry pool, labels owner fills). Waited for only
         # EXIT_BLOCK_SYNC_WAIT_S; a slower one carries on in the background and the stored fills are used now.
         if self.fills_on_demand and self.role() == "leader" and not self._shutting_down:
@@ -1859,9 +1918,20 @@ class Runner:
                     problems.append("fresh read failed")
         gen = self._pnl_gen
         mark = self._exit_block_mark.get(env)
-        if not problems and mark is not None and mark[0] == gen:
+        if not problems and not loaded_now and mark is not None and mark[0] == gen:
             return known                       # nothing written since the last clean computation: same inputs
-        # 2) the stored fills and settlements (bounded, projected)
+        if (why == "watch" and not loaded_now and mark is not None and env in self._exit_block_loaded
+                and env not in self._exit_block_dirty):
+            # W3-1: the sale watcher re-reads the stored fills only when some sync (its own, a pass's, an on-demand
+            # one, even one that finished after an earlier tick gave up on it) stored a new owner fill or a
+            # settlement of a blocked market since the last clean computation. A failed sync is retried next tick.
+            if problems:
+                self.exit_block_state[env] = {**self.exit_block_state.get(env, {}), "utc": iso(utcnow()),
+                                              "error": "; ".join(problems)}
+            return known                       # nothing written since the last clean computation: same inputs
+        # 2) the stored fills and settlements (bounded, projected). Anything a sync stores from here on marks the
+        # env dirty again, so the watcher's next tick sees it.
+        self._exit_block_dirty.discard(env)
         now = utcnow()
         since = now - timedelta(days=EXIT_BLOCK_DAYS)
         fills = settlements = None
@@ -1888,18 +1958,30 @@ class Runner:
             cf = self._exit_block_executor.submit(cy.cooperative, exit_block_compute, fills or [], settlements or [],
                                                   env)
             computed, settled = await asyncio.wait_for(asyncio.wrap_future(cf), timeout=max(0.05, end - loop.time()))
-        # 3) a clean computation stands on its own; otherwise the last known blocks are kept as well (fail safe).
-        # Only a settlement unblocks a market.
-        base = computed if not problems else (set(computed) | set(known))
-        new = frozenset(t for t in base if t not in settled)
+        # 3) the union of the known (persisted and earlier) and the computed set; only a settlement unblocks.
+        new = frozenset(t for t in set(computed) | set(known) if t not in settled)
+        if len(new) > EXIT_BLOCK_MAX:              # bounded: the markets the fills still show are kept first
+            keep = sorted(new & set(computed))[:EXIT_BLOCK_MAX]
+            keep += sorted(new - set(keep))[:EXIT_BLOCK_MAX - len(keep)]
+            log.warning("rebuy block (%s): %d blocked markets, keeping %d", env, len(new), EXIT_BLOCK_MAX)
+            new = frozenset(keep)
         added = sorted(new - known)
         self._exit_blocked[env] = new
+        self._exit_block_persist(env)
+        if added and why != "pass":
+            # found outside a pass (watcher, arbitrage, leadership): the sale watcher clears the bot's resting bids
+            # there. A pass running now holds the old set and may still bid: final only after that pass ended.
+            busy = self.running_pass or self._pass_lock.locked()
+            pending = self._exit_watch_pending.setdefault(env, {})
+            for t in added:
+                pending.setdefault(t, self._pass_seq + (1 if busy else 0))
         self.exit_block_state[env] = {"utc": iso(now), "n": len(new), "error": "; ".join(problems) or None}
         if problems:
             self._exit_block_mark.pop(env, None)
+            self._exit_block_dirty.add(env)            # retried by the next refresh, the watcher's included
             log.warning("rebuy block (%s): %s; using the stored fills and the last known set (%d blocked)", env,
                         "; ".join(problems), len(new))
-            if fills is None or len(fills) >= EXIT_BLOCK_FILLS_MAX:
+            if fills is None or len(fills) >= EXIT_BLOCK_FILLS_MAX or env not in self._exit_block_loaded:
                 self._exit_block_uncertain(env)            # the stored fills are missing or cut: the set may be short
         else:
             self._exit_block_mark[env] = (gen, time.monotonic())
@@ -1908,6 +1990,48 @@ class Runner:
             log.warning("rebuy block (%s): %d new market(s) blocked after an owner sale", env, len(added))
             self._spawn(self._alert_exit_blocked(env, added))
         return new
+
+    async def _load_exit_blocks(self, env: str) -> frozenset | None:
+        """The persisted set of `env` (bounded read), or None when it could not be read (retried by the next
+        refresh). Marks the env loaded on success. Never raises."""
+        try:
+            got = await asyncio.wait_for(self.store.get_exit_blocks(env), timeout=EXIT_BLOCK_STORE_TIMEOUT_S)
+            stored = frozenset(schemas.exit_block_tickers(got))
+        except Exception as e:  # noqa: BLE001
+            log.warning("rebuy block (%s): stored set not read: %s", env, type(e).__name__)
+            return None
+        self._exit_block_saved[env] = stored
+        self._exit_block_loaded.add(env)
+        return stored
+
+    def _exit_block_persist(self, env: str) -> None:
+        """Start a background save of `env`'s set when it differs from the stored one. Only after the stored set was
+        read in this leadership (never overwrite what could not be read), only as leader, one save per env at a
+        time. Never raises; never awaited by a pass or Stop."""
+        try:
+            if (env in self._exit_block_saving or env not in self._exit_block_loaded or not self._leader_ready
+                    or self._exit_blocked.get(env, frozenset()) == self._exit_block_saved.get(env)):
+                return
+            self._exit_block_saving.add(env)
+            self._spawn(self._save_exit_blocks(env))
+        except Exception as e:  # noqa: BLE001
+            self._exit_block_saving.discard(env)
+            log.error("rebuy block save not started: %s", type(e).__name__)
+
+    async def _save_exit_blocks(self, env: str) -> bool:
+        """Write `env`'s set (bounded). A failure is logged and retried by the next refresh or watcher tick."""
+        try:
+            cur = self._exit_blocked.get(env, frozenset())
+            if not (self._leader_ready and self.role() == "leader" and self._fence_ok()):
+                return False                       # a standby or a lost lease never writes
+            await asyncio.wait_for(self.store.save_exit_blocks(env, sorted(cur)), timeout=EXIT_BLOCK_STORE_TIMEOUT_S)
+            self._exit_block_saved[env] = cur
+            return True
+        except Exception as e:  # noqa: BLE001
+            log.warning("rebuy block (%s): set not saved yet: %s (retried)", env, type(e).__name__)
+            return False
+        finally:
+            self._exit_block_saving.discard(env)
 
     def _exit_block_uncertain(self, env: str) -> None:
         """EE-3: no clean block computation yet in this process (after a start, restart or takeover) and this one
@@ -1991,6 +2115,123 @@ class Runner:
                 if getattr(e, "status", None) not in _CANCEL_GONE_STATUSES:
                     log.warning("rebuy block cancel failed for an order: %s", type(e).__name__)
         return n
+
+    # ---- sale watcher (wave 3; EXIT_WATCH_* above). Reads and cancels only; never places or amends.
+    async def _exit_watch_loop(self) -> None:
+        while True:
+            await asyncio.sleep(EXIT_WATCH_EVERY_S)
+            try:
+                await self.exit_watch_tick()
+            except Exception as e:  # noqa: BLE001
+                log.error("sale watcher failed: %s", type(e).__name__)
+
+    def _exit_watch_envs(self) -> list[str]:
+        """The envs trading now: the maker's while it runs, an executing arbitrage's while it runs."""
+        envs = []
+        if self.desired == "running":
+            envs.append(_env_name(self.mode))
+        if self.arb_desired == "running":
+            kind = self.arb_exec_kind()
+            if kind is not None and _env_name(kind) not in envs:
+                envs.append(_env_name(kind))
+        return envs
+
+    def _exit_watch_skip(self) -> str | None:
+        if not self.settings.runner_enabled:
+            return "runner_disabled"
+        if self._shutting_down:
+            return "shutting_down"
+        if self._stopping or self._stop_pending:
+            return "stopping"
+        if not self._leader_ready:
+            return "standby"
+        if not self._exit_watch_envs():
+            self._exit_watch_pending.clear()     # nothing trades: Stop cancelled our bids; the next pass applies the set
+            return "not_running"
+        return None
+
+    async def exit_watch_tick(self, *, why: str = "watch") -> dict:
+        """One watcher tick: refresh the blocked set of each trading env (why="watch"), then cancel the bot's
+        resting mm- bids on newly blocked markets. A tick already running is skipped, never waited for; the whole
+        tick is bounded by EXIT_WATCH_BUDGET_S. Never raises."""
+        if self._exit_watch_lock.locked():
+            return {"ran": False, "reason": "busy"}
+        async with self._exit_watch_lock:
+            try:
+                res = await asyncio.wait_for(self._exit_watch_locked(why), timeout=EXIT_WATCH_BUDGET_S)
+            except Exception as e:  # noqa: BLE001   (incl. the budget timeout)
+                log.warning("sale watcher tick failed: %s", type(e).__name__)
+                res = {"ran": False, "reason": type(e).__name__}
+            self.exit_watch_state = {"utc": iso(utcnow()), "reason": res.get("reason")}
+            return res
+
+    async def _exit_watch_locked(self, why: str) -> dict:
+        skip = self._exit_watch_skip()
+        if skip:
+            return {"ran": False, "reason": skip}
+        envs = self._exit_watch_envs()
+        cancelled = 0
+        for env in [e for e in self._exit_watch_pending if e not in envs]:
+            self._exit_watch_pending.pop(env, None)                # that env no longer trades (mode switch)
+        for env in envs:
+            pending = self._exit_watch_pending.setdefault(env, {})
+            if why == "watch" and env in envs:
+                await self.refresh_exit_block(env, why="watch")    # adds newly blocked markets to `pending`
+                self._exit_block_persist(env)                      # retry a failed save
+            blocked = self._exit_blocked.get(env, frozenset())
+            for t in [t for t in pending if t not in blocked]:
+                del pending[t]                                     # settled meanwhile: nothing to clear
+            if not pending or self._stopping or self._stop_pending or self._shutting_down:
+                continue                                           # Stop cancels everything itself
+            failed = await self._watch_cancel(env, frozenset(pending))
+            busy = self.running_pass or self._pass_lock.locked()
+            for t in list(pending):
+                if t not in failed and not busy and self._pass_seq >= pending[t]:
+                    del pending[t]                                 # cleared after every pass that held the old set
+            cancelled += 1
+        return {"ran": True, "reason": None, "envs": envs, "cancel_rounds": cancelled}
+
+    async def _watch_cancel(self, env: str, tickers: frozenset) -> set[str]:
+        """Cancel the bot's resting mm- bids on `tickers` on the watcher's own pool (bounded). Returns the tickers to
+        retry on a later tick (all of them on a timeout, a listing failure or a closed fence). Never raises."""
+        try:
+            cf = self._exit_watch_executor.submit(self._watch_cancel_sync, env, tickers)
+            failed, n = await asyncio.wait_for(asyncio.wrap_future(cf), timeout=EXIT_BLOCK_CANCEL_TIMEOUT_S)
+            if n:
+                log.warning("sale watcher (%s): cancelled %d resting bid(s) on blocked markets", env, n)
+            return failed
+        except Exception as e:  # noqa: BLE001
+            log.warning("sale watcher (%s): cancel not done: %s (retried)", env, type(e).__name__)
+            return set(tickers)
+
+    def _watch_cancel_sync(self, env: str, tickers: frozenset) -> tuple[set[str], int]:
+        if not self._fence_ok():
+            return set(tickers), 0                         # R1: only the lease holder sends anything; retried
+        client = self.kalshi_factory(env)
+        if client is None:
+            return set(), 0                                # no keys for this env: nothing of ours can rest there
+        try:
+            orders = list(client.get_orders(status="resting") or [])
+        except Exception as e:  # noqa: BLE001
+            log.warning("sale watcher (%s): orders not read: %s", env, type(e).__name__)
+            return set(tickers), 0
+        failed: set[str] = set()
+        n = 0
+        for o in orders:
+            t = str(o.get("ticker"))
+            if not (str(o.get("client_order_id", "")).startswith("mm-") and t in tickers):
+                continue
+            if not self._fence_ok() or self._stopping:
+                failed.add(t)
+                continue
+            try:
+                client.cancel_order(o["order_id"], market_ticker=o.get("ticker"))
+                n += 1
+            except Exception as e:  # noqa: BLE001
+                if getattr(e, "status", None) not in _CANCEL_GONE_STATUSES:
+                    failed.add(t)
+                    log.warning("sale watcher (%s): cancel failed for an order: %s", env, type(e).__name__)
+        return failed, n
 
     async def _send_throttled(self, title: str, body: str, *, priority: str, key: str) -> Any:
         """An alert the runner already throttles itself: a per-send group key so the item-18 grouper never holds it
@@ -2132,6 +2373,17 @@ class Runner:
                     break
         return fills, settlements
 
+    async def _upsert_counted(self, name: str, rows: list[dict]) -> tuple[int, int | None]:
+        """(new, changed) from the store's counted upsert, or (new, None) for a store without one."""
+        counted = getattr(self.store, f"{name}_counted", None)
+        if callable(counted):
+            try:
+                n, c = await counted(rows)
+                return int(n or 0), (None if c is None else int(c))
+            except NotImplementedError:
+                pass
+        return int(await getattr(self.store, name)(rows) or 0), None
+
     def fills_sync_busy(self) -> bool:
         return self._fills_lock.locked() or (self._fills_fetch is not None and not self._fills_fetch.done())
 
@@ -2221,18 +2473,36 @@ class Runner:
             known_settled = await self._known_settlements(settlements, since)
             self._stamp_cached_close_times(fills, mode)
             self._stamp_cached_close_times(settlements, mode)
+            # W3-1: the stored data changed only when a fill or settlement was new or changed. Only then are the
+            # caches keyed on _pnl_gen (/status P&L, breaker labels, rebuy block) marked stale. A store that cannot
+            # tell (no counted upsert), or a write that failed part way, counts as changed.
+            wrote, completed = True, False
             try:
-                nf = await self.store.upsert_fills(fills)
-                ns = await self.store.upsert_settlements(settlements)
+                nf, cf = await self._upsert_counted("upsert_fills", fills)
+                ns, cs = await self._upsert_counted("upsert_settlements", settlements)
+                wrote = bool(nf or ns or cf is None or cs is None or cf or cs)
+                completed = True
             finally:
-                self._pnl_gen += 1                     # /status P&L: the cached value is stale now
+                if wrote:
+                    self._pnl_gen += 1                 # /status P&L: the cached value is stale now
+                if not completed:
+                    # W3-4: a part-way write may hold an owner sale that the next sync will see as already known
+                    self._exit_block_dirty.add(env)
             self.last_fills_sync_utc, self.fills_sync_error = now, None
             self._fills_synced[env], self._fills_err[env] = now, None
             if known is not None:
                 self._alert_new_fills([f for f in fills if str(f.get("fill_id") or f.get("trade_id")) not in known])
             if known_settled is not None:
                 self._alert_settled([x for x in settlements if str(x["ticker"]) not in known_settled], fills)
-            return {"synced": True, "fills": nf, "settlements": ns}
+            # rebuy block (W3-1): could this sync change the blocked set? A new (or possibly changed) owner fill can
+            # block a market; a settlement can unblock one. Unknown evidence counts as yes.
+            mine = [f for f in fills if f.get("source") == strat.YOU]
+            owner_fill = bool(mine) and (known is None or cf is None or bool(cf)
+                                         or any(str(f.get("fill_id") or f.get("trade_id")) not in known for f in mine))
+            settled_blocked = {str(x["ticker"]) for x in settlements} & set(self._exit_blocked.get(env, ()))
+            if owner_fill or settled_blocked:
+                self._exit_block_dirty.add(env)
+            return {"synced": True, "fills": nf, "settlements": ns, "wrote": wrote, "owner_fill": owner_fill}
         except Exception as e:  # noqa: BLE001
             self.fills_sync_error = type(e).__name__
             self._fills_err[env] = type(e).__name__
@@ -2367,16 +2637,20 @@ class Runner:
                     except Exception as e:  # noqa: BLE001
                         log.warning("source backfill: order lookups failed: %s", type(e).__name__)
             updates = {}
+            you_envs: set[str] = set()
             for f in todo:
                 m = strat.merge_label(f, idx.classify(f))
                 if m is not None:
                     updates[str(f["fill_id"])] = m
                     res["you"] += m["source"] == strat.YOU
+                    if m["source"] == strat.YOU:
+                        you_envs.add("live" if f.get("env") == "live" else "demo")
             if updates:
                 try:
                     res["labelled"] = await asyncio.wait_for(self.store.set_fills_fields(updates), 30)
                 finally:
                     self._pnl_gen += 1                 # labels move fills between maker / arb / you
+                    self._exit_block_dirty.update(you_envs)    # W3-4: a relabel to `you` can block a market
             return res
         except Exception as e:  # noqa: BLE001
             log.warning("source backfill failed: %s", type(e).__name__)
@@ -3721,7 +3995,8 @@ class Runner:
                 # maker may be stopped while arbitrage runs). Bounded; a failure keeps the last known set.
                 benv = _env_name(kind)
                 tried = self._exit_block_tried.get(benv)
-                if self._leader_ready and (tried is None or time.monotonic() - tried > EXIT_BLOCK_ARB_REFRESH_S):
+                if self._leader_ready and (tried is None or benv not in self._exit_block_loaded
+                                           or time.monotonic() - tried > EXIT_BLOCK_ARB_REFRESH_S):
                     await self.refresh_exit_block(benv, why="arb")
                 budget = {"scan": 0.0, "day": await self._arb_day_state(kind),
                           "held": await self._arb_held_state(kind),

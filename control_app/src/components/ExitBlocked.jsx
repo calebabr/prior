@@ -21,8 +21,8 @@ export default function ExitBlocked({ tickers }) {
         ))}
       </ul>
       <p className="hint">
-        No new bot bid is placed there until the market settles, and resting bot bids are cancelled on the next pass. A
-        bid already resting when you sell can still fill before that pass.
+        No new bot bid is placed there until the market settles. The bot cancels its resting bids there within about a
+        minute of your sale; a bid can still fill before then.
       </p>
     </details>
   );

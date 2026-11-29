@@ -326,7 +326,7 @@ describe('Not rebuying line', () => {
     const box = screen.getByTestId('exit-blocked');
     expect(box.querySelector('summary')).toHaveTextContent('Not rebuying 2 markets you sold');
     expect(within(box).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['KXTEST-26NOV26-A', 'KXTEST-26NOV26-B']);
-    expect(box).toHaveTextContent('can still fill before that pass');
+    expect(box).toHaveTextContent('can still fill before then');
   });
 
   it.each([[[]], [null], [undefined]])('renders nothing for %j', (tickers) => {

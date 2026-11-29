@@ -4379,19 +4379,11 @@ class Runner:
             if self.breaker_tripped():
                 return None
             res = self._breaker_eval(env, equity, ts, (read or {}).get("evidence"), source)
+            confirm: dict | None = None
             if res["trip"]:
-                # B5 rule 3: one fresh, bounded read of balance + positions at one moment, then recompute. A failed
-                # read keeps the trip; a fresh reading under the line (separable, or with the conservative M) does not.
-                # The arbitrage reading carries a contained partial's loss the balance may not show yet: there only
-                # the evidence is refreshed and the reading itself is kept.
-                maker = source == "maker"
-                fresh = await self._breaker_evidence(env, None if maker else ts, with_balance=maker)
-                if self.breaker_tripped():
-                    return None
-                if fresh is not None and maker and fresh.get("account") is not None:
-                    res = self._breaker_eval(env, fresh["account"], fresh["t"], fresh.get("evidence"), source)
-                elif fresh is not None and not maker:
-                    res = self._breaker_eval(env, equity, ts, fresh.get("evidence"), source)
+                res, confirm = await self._breaker_confirm(env, equity, ts, source, res, (read or {}).get("evidence"))
+                if confirm is None:
+                    return None                          # tripped by a concurrent reading meanwhile
             # no await since the last tripped check: a concurrent reading (pass vs arbitrage) sees this trip
             self.breaker_state = res["state"]
             self.breaker_warning = res["warning"]
@@ -4399,7 +4391,7 @@ class Runner:
                 log.warning("breaker: %s", res["warning"])
             if res["trip"]:
                 self._breaker_unsaved = True
-                await self._breaker_trip(res["trip"])
+                await self._breaker_trip(res["trip"], confirm=confirm)
             elif res["persist"]:
                 await self._breaker_save()
             return res["trip"]
@@ -4456,29 +4448,35 @@ class Runner:
                     account = cash + sum(abs(x) for x in exps)
         return {"t": t, "positions": positions, "complete": complete, "account": account}
 
-    async def _breaker_fills(self, env: str) -> tuple[list | None, bool]:
+    async def _breaker_fills(self, env: str, *, timeout: float = 5.0) -> tuple[list | None, bool]:
         """Stored fills (labels only), cached until the next fills write. (fills, complete)."""
         key = (env, self._pnl_gen)
         hit = getattr(self, "_b5_fills", None)
         if hit and hit[0] == key:
             return hit[1], hit[2]
         rows = await asyncio.wait_for(self.store.list_fills(limit=self.BREAKER_FILLS_MAX,
-                                                            fields=self.BREAKER_FILL_FIELDS), 5)
+                                                            fields=self.BREAKER_FILL_FIELDS), timeout)
         complete = len(rows) < self.BREAKER_FILLS_MAX
         self._b5_fills = (key, rows, complete)
         return rows, complete
 
-    async def _breaker_evidence(self, env: str, ts: Any, *, with_balance: bool = False) -> dict | None:
+    async def _breaker_evidence(self, env: str, ts: Any, *, with_balance: bool = False,
+                                timeout: float | None = None) -> dict | None:
         """{evidence, account, t} for one reading, or None when Kalshi could not be read. Bounded, read-only, on the
-        telemetry pool (never Stop's), outside the pass lock. Never raises."""
+        telemetry pool (never Stop's), outside the pass lock. Never raises. `timeout` (the confirm's second read) bounds
+        the Kalshi read and the stored-fills read together."""
+        loop = asyncio.get_running_loop()
+        end = None if timeout is None else loop.time() + timeout
         try:
             cf = self._tel_executor.submit(self._read_breaker_kalshi, env, with_balance)
-            k = await asyncio.wait_for(asyncio.wrap_future(cf), self.BREAKER_EVIDENCE_TIMEOUT_S)
+            k = await asyncio.wait_for(asyncio.wrap_future(cf),
+                                       self.BREAKER_EVIDENCE_TIMEOUT_S if timeout is None else timeout)
         except Exception as e:  # noqa: BLE001
             log.warning("breaker: own-trade evidence unreadable (%s)", type(e).__name__)
             return None
         try:
-            fills, fills_ok = await self._breaker_fills(env)
+            left = 5.0 if end is None else min(5.0, max(0.05, end - loop.time()))    # BC-1
+            fills, fills_ok = await self._breaker_fills(env, timeout=left)
         except Exception as e:  # noqa: BLE001
             log.warning("breaker: stored fills unreadable (%s)", type(e).__name__)
             return {"evidence": None, "account": k["account"], "t": k["t"]}
@@ -4487,7 +4485,119 @@ class Runner:
                                         synced_utc=self.fills_synced_utc(env), complete=k["complete"] and fills_ok)
         return {"evidence": ev, "account": k["account"], "t": k["t"]}
 
-    async def _breaker_trip(self, trip: dict) -> None:
+    # ---- the trip confirm (2026-11-28): an own-trade market Kalshi changed after the last fills sync is pending and
+    # counts in full, so a reading taken soon after the owner's market settled could trip on the owner's own loss.
+    BREAKER_CONFIRM_BUDGET_S = 15.0     # every confirm sync, slack wait and second read: the bound on the added delay
+    BREAKER_CONFIRM_SYNC_S = 8.0        # one forced sync waited for (a slower one carries on in the background)
+    BREAKER_CONFIRM_POLL_S = 0.05
+
+    async def _breaker_confirm(self, env: str, equity: Any, ts: Any, source: str, res: dict,
+                               ev: dict | None) -> tuple[dict, dict | None]:
+        """A reading would trip. B5 rule 3 (one fresh, bounded read, then recompute) with a fills sync before it: when
+        a non-bot market changed after (or within CLOCK_SLACK before) the last fills sync, one forced, bounded,
+        single-flight sync whose start covers that change, then the fresh read. If the fresh read shows such a change
+        again, at most one more sync + read inside BREAKER_CONFIRM_BUDGET_S. Anything failing, slow or unreadable
+        keeps the trip (the arithmetic is services/breaker.py's, unchanged). Returns (res, confirm info), or
+        (res, None) when a concurrent reading tripped the breaker meanwhile. Stop and shutdown never wait on this."""
+        loop = asyncio.get_running_loop()
+        t0 = loop.time()
+        end = t0 + self.BREAKER_CONFIRM_BUDGET_S
+        maker = source == "maker"
+        info: dict = {"result": "still_over", "syncs": 0, "sync": None, "read": None}
+
+        async def sync_for(evidence: dict | None) -> bool | None:
+            need = breakersvc.confirm_need(evidence)
+            if need is None:
+                return None                              # no sync could change this evidence
+            ok, why = await self._breaker_confirm_sync(env, need, end)
+            info["syncs"] += 1
+            info["sync"] = why
+            return ok
+
+        def recompute(fresh: dict | None) -> dict:
+            info["read"] = "failed" if fresh is None else "ok"
+            if fresh is not None and maker and fresh.get("account") is not None:
+                return self._breaker_eval(env, fresh["account"], fresh["t"], fresh.get("evidence"), source)
+            if fresh is not None and not maker:
+                # the arbitrage reading carries a contained partial's loss the balance may not show yet: only the
+                # evidence is refreshed and the reading itself is kept
+                return self._breaker_eval(env, equity, ts, fresh.get("evidence"), source)
+            return res                                   # a failed read keeps the trip
+
+        synced = await sync_for(ev)
+        if self.breaker_tripped():
+            return res, None
+        fresh = await self._breaker_evidence(env, None if maker else ts, with_balance=maker)
+        if self.breaker_tripped():
+            return res, None
+        res = recompute(fresh)
+        if res["trip"] and synced is not False and fresh is not None and fresh.get("evidence") is not None:
+            # a change that landed during or just before the first sync (or a first read that was unusable)
+            synced2 = await sync_for(fresh.get("evidence"))
+            if self.breaker_tripped():
+                return res, None
+            left = end - loop.time()
+            if synced2 and left > self.BREAKER_CONFIRM_POLL_S:
+                fresh = await self._breaker_evidence(env, None if maker else ts, with_balance=maker,
+                                                     timeout=min(self.BREAKER_EVIDENCE_TIMEOUT_S, left))
+                if self.breaker_tripped():
+                    return res, None
+                res = recompute(fresh)
+            elif synced2:
+                info["sync"] = "slow"
+        if not res["trip"]:
+            info["result"] = "cleared"
+            log.warning("breaker: a reading over the limit was cleared after a fills sync (own trades confirmed)")
+        elif info["sync"] not in (None, "synced"):
+            info["result"] = f"sync_{info['sync']}"
+        elif info["read"] == "failed" or (maker and fresh is not None and fresh.get("account") is None):
+            info["result"] = "read_failed"
+        info["ms"] = int((loop.time() - t0) * 1000)
+        return res, info
+
+    async def _breaker_confirm_sync(self, env: str, need: datetime, end: float) -> tuple[bool, str]:
+        """One forced fills sync of `env` that STARTS at or after `need` (sync_fills stamps its start), finished by
+        the monotonic `end`. Waits out the remaining clock slack first (bounded). A sync already in flight may have
+        begun too early: it is waited for (polled, no lock waiter can leak) and then our own runs. (ok, why); why is
+        synced / slow / in_flight / failed / clock / shutting_down. Never raises."""
+        loop = asyncio.get_running_loop()
+        busy_seen = False
+        try:
+            while True:
+                if self._shutting_down:
+                    return False, "shutting_down"
+                left = end - loop.time()
+                if left <= 0:
+                    return False, "in_flight" if busy_seen else "slow"
+                wait = (need - utcnow()).total_seconds() + self.BREAKER_CONFIRM_POLL_S
+                if wait > breakersvc.CLOCK_SLACK.total_seconds() + 1.0:
+                    return False, "clock"                # Kalshi's time is ahead of ours: cannot confirm in time
+                if wait > 0:
+                    if wait >= left:
+                        return False, "slow"
+                    await asyncio.sleep(min(wait, 0.25))     # in steps: a shutdown ends the wait promptly
+                    continue
+                if self.fills_sync_busy():
+                    busy_seen = True
+                    await asyncio.sleep(min(self.BREAKER_CONFIRM_POLL_S, left))
+                    continue
+                task = self._spawn(self.sync_fills(env, force=True, trigger="breaker"))
+                done, _ = await asyncio.wait({task}, timeout=min(left, self.BREAKER_CONFIRM_SYNC_S))
+                if not done:
+                    return False, "slow"
+                r = task.result() if not task.cancelled() and task.exception() is None else None
+                if (r or {}).get("reason") == "in_flight":
+                    busy_seen = True
+                    continue                             # another sync started in between: wait for it, then ours
+                last = self.fills_synced_utc(env)
+                if (r or {}).get("synced") and last is not None and last >= need:
+                    return True, "synced"
+                return False, "failed"
+        except Exception as e:  # noqa: BLE001
+            log.warning("breaker: confirm sync failed (%s)", type(e).__name__)
+            return False, "failed"
+
+    async def _breaker_trip(self, trip: dict, *, confirm: dict | None = None) -> None:
         """A limit was reached: the full Stop (maker + arbitrage: flags, kill switches, cancel resting bot orders,
         persisted stop), then persist the trip, one urgent `breaker` alert and one `breaker.trip` audit row."""
         log.error("circuit breaker tripped: %s (%s, from %s)", trip.get("reason"), trip.get("env"), trip.get("source"))
@@ -4507,7 +4617,7 @@ class Runner:
                                         "Trading stopped. Start needs fresh 2FA and the breaker acknowledgement.",
                                         priority="urgent")
         await self._audit_system("breaker.trip", details={
-            **breakersvc.audit_details(trip), "cancelled": res.get("cancelled"),
+            **breakersvc.audit_details(trip), "confirm": confirm, "cancelled": res.get("cancelled"),
             "stop_errors": [str(x)[:80] for x in (res.get("errors") or [])][:5]})
 
     async def _breaker_gate(self, *, ack: bool, by: str) -> bool:

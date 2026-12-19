@@ -48,6 +48,24 @@
       "path": "scripts/book_recorder.py",
       "fingerprint": "797778d5e18b",
       "reason": "Deliberate: the recorder's data directory is 0750 (owner full, group read and traverse, no access for others) so the owner's weekly copy-back can read it through the dedicated recorder group; files are 0640 and the process umask is 027. The rule flags any mode above 0644 on a directory; no world access is granted."
+    },
+    {
+      "rule": "python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size",
+      "path": "control_api/services/webpush.py",
+      "fingerprint": "5bb16f78b350",
+      "reason": "Web Push requires P-256: RFC 8291 (message encryption) and RFC 8292 (VAPID) allow no other curve, and browsers reject anything else."
+    },
+    {
+      "rule": "python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size",
+      "path": "loadtests/scenarios.py",
+      "fingerprint": "fbc337bf32a2",
+      "reason": "Load-test stand-in for a browser subscription key; Web Push (RFC 8291) requires P-256."
+    },
+    {
+      "rule": "python.cryptography.security.insufficient-ec-key-size.insufficient-ec-key-size",
+      "path": "loadtests/server.py",
+      "fingerprint": "22ac2b2d4547",
+      "reason": "Throwaway VAPID key for the local load-test server; VAPID (RFC 8292) requires P-256."
     }
   ]
 }

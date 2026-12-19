@@ -51,7 +51,9 @@ def test_drawdown_trips_exactly_at_the_limit_and_not_below():
 
 def test_drawdown_uses_the_running_high_water_mark_across_days():
     s = {**ON, "day_loss_frac": 0.25}
-    readings = [(100.0, T0), (120.0, T0 + timedelta(days=1)), (110.0, T0 + timedelta(days=2)),
+    readings = [(100.0, T0), (120.0, T0 + timedelta(days=1)), (120.0, T0 + timedelta(days=1, minutes=10)),
+                (120.0, T0 + timedelta(days=1, minutes=30)),
+                (110.0, T0 + timedelta(days=2)),
                 (102.0, T0 + timedelta(days=3))]
     res = _seq(s, "live", readings)
     assert res["trip"]["reason"] == "drawdown" and res["trip"]["hwm"] == 120.0      # 120 x 0.85 = 102

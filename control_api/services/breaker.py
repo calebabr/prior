@@ -4,7 +4,9 @@ The runner calls ``evaluate`` after each maker pass (with the pass's account sna
 value) and after each arbitrage set it sent (the gate's own cash + exposure read, minus a contained partial's loss).
 No new network call and no new store read is made for it. Two limits, both shares of equity:
 
-* **drawdown**: equity at or below ``(1 - drawdown_frac) x`` the running high-water mark of equity.
+* **drawdown**: equity at or below ``(1 - drawdown_frac) x`` the running high-water mark of equity. A new high has
+  to hold: at least HWM_MIN_READINGS readings over HWM_HOLD must all be above the mark, and the lowest becomes it. Kalshi's cash and
+  positions are two reads that can disagree for a while, so a single reading never raises it (except the first ever).
 * **day loss**: start-of-day equity minus equity (realised plus marked, since 00:00 America/New_York) at or beyond
   ``day_loss_frac x`` the start-of-day equity.
 
@@ -18,7 +20,8 @@ Two cloud-settings keys, neither editable through ``PUT /api/cloud``, neither ho
 * ``breaker`` = {live_enabled, demo_enabled, drawdown_frac, day_loss_frac, updated, by}: the owner's settings
   (``PUT /api/breaker``, fresh 2FA, API ceilings).
 * ``breaker_state`` = {tripped: trip doc | null, envs: {live|demo: {hwm, hwm_utc, day, day_start_equity,
-  last_equity, last_utc}}}: survives restarts and leader changes.
+  last_equity, last_utc, cand?, cand_m?, cand_utc?, cand_n?, day_seed?}}}: survives restarts and leader changes (cand: a high
+  that has not held yet; day_seed: the day-start reading while it is above the mark).
 
 Bad data never trips and never raises: an unusable equity or an unreadable state skips the check and leaves a
 visible warning. Defaults are the owner-approved lines (fractions of equity, no dollar figures).
@@ -44,6 +47,8 @@ MARKET_TZ = ZoneInfo("America/New_York")
 EPS = 1e-9                                   # float slack so "exactly at the limit" trips
 DAY_SEED_MAX_AGE = timedelta(hours=6)        # the last equity of the previous day seeds the new day only if recent
 PERSIST_EVERY = timedelta(minutes=30)        # last_equity alone is persisted at most this often
+HWM_HOLD = timedelta(minutes=20)             # readings must stay above the mark this long before it rises
+HWM_MIN_READINGS = 3                         # ... and at least this many, so two bad ones around a gap are not enough
 STR_MAX = 120
 ALERT_TITLE = "Circuit breaker tripped"      # services/alerts.classify -> "breaker" (urgent, never grouped)
 SCHEMA = {
@@ -126,6 +131,7 @@ def snapshot_equity(snap: Any) -> float | None:
 MANUAL_MAX_TICKERS = 500          # ledger tickers per env (bounded persisted state); more = the evidence is unusable
 CLOCK_SLACK = timedelta(seconds=5)
 B5_ENV_KEYS = ("last_m", "last_account", "manual_known", "hwm_m", "day_m", "manual_unproven", "manual")
+CAND_ENV_KEYS = ("cand", "cand_m", "cand_utc", "cand_n")
 PROVEN_BY = "order"             # strategies.EVIDENCE_RANK: the Kalshi order's client id says "not the bot"
 
 
@@ -414,9 +420,16 @@ def _norm_env(raw: Any) -> tuple[dict | None, bool]:
     day, start = raw.get("day"), _pos(raw.get("day_start_equity"))
     if hwm is None:
         return None, False
+    cand, cand_m, cand_utc = _pos(raw.get("cand")), _num(raw.get("cand_m")), _iso(_parse_ts(raw.get("cand_utc")))
+    n, seed = raw.get("cand_n"), _pos(raw.get("day_seed"))
     out = {"hwm": hwm, "hwm_utc": _iso(_parse_ts(raw.get("hwm_utc"))),
            "day": day if isinstance(day, str) and len(day) == 10 else None, "day_start_equity": start,
            "last_equity": last, "last_utc": _iso(_parse_ts(raw.get("last_utc")))}
+    if cand is not None and cand_m is not None and cand_utc is not None:
+        out.update({"cand": cand, "cand_m": cand_m, "cand_utc": cand_utc,      # unusable: dropped, it starts over
+                    "cand_n": n if type(n) is int and n > 0 else 1})
+    if seed is not None:
+        out["day_seed"] = seed
     if out["day"] is None or start is None:
         out["day"], out["day_start_equity"] = None, None     # the day start is re-seeded at the next observation
     if "last_m" in raw:                                     # B5 fields (absent in state from before B5)
@@ -458,6 +471,10 @@ def encode_state(state: Mapping) -> dict:
     for e, d in (state.get("envs") or {}).items():
         if e in ENVS and isinstance(d, Mapping):
             envs[e] = {k: d.get(k) for k in ("hwm", "hwm_utc", "day", "day_start_equity", "last_equity", "last_utc")}
+            if "day_seed" in d:
+                envs[e]["day_seed"] = d.get("day_seed")
+            if "cand" in d:
+                envs[e].update({k: d.get(k) for k in CAND_ENV_KEYS})
             if "last_m" in d:
                 envs[e].update({k: d.get(k) for k in B5_ENV_KEYS})
     trip = state.get("tripped")
@@ -512,14 +529,33 @@ def evaluate(settings: Mapping, state: Mapping, env: str, equity: Any, ts: Any, 
         persist = False
         hwm = _pos(prev.get("hwm"))
         hwm_m = _num(prev.get("hwm_m"))
-        if hwm is None or eq > hwm:
-            hwm, hwm_utc, hwm_m, persist = eq, _iso(when), m, True    # first reading / new high: the mark is here
+        cand = None                                                  # (equity, M, since, readings): not held yet
+        if hwm is None:
+            hwm, hwm_utc, hwm_m, persist = eq, _iso(when), m, True   # first reading: the mark is here
         else:
             hwm_utc = prev.get("hwm_utc")
             hwm_m = m if hwm_m is None else hwm_m                    # state from before B5: no old losses counted
+            held, since = _pos(prev.get("cand")), _parse_ts(prev.get("cand_utc"))
+            if eq > hwm:
+                if held is None or since is None or since - when > HWM_HOLD:
+                    cand, persist = (eq, m, when, 1), True           # (a slightly older reading keeps the candidate)
+                else:
+                    low, low_m = (eq, m) if eq <= held else (held, _num(prev.get("cand_m")) or 0.0)
+                    n = prev.get("cand_n") if type(prev.get("cand_n")) is int else 1
+                    persist = persist or low != held or n < HWM_MIN_READINGS
+                    n = min(n + 1, HWM_MIN_READINGS)
+                    if when - since < HWM_HOLD or n < HWM_MIN_READINGS:
+                        cand = (low, low_m, since, n)
+                    else:                                            # held long enough: the lowest of it is the mark
+                        if low > hwm:
+                            hwm, hwm_utc, hwm_m = low, _iso(when), low_m
+                        cand, persist = ((eq, m, when, 1) if eq > hwm else None), True
+            elif held is not None:
+                persist = True                                       # fell back to the mark: the candidate is gone
         day = market_day(when)
         start = _pos(prev.get("day_start_equity"))
         day_m = _num(prev.get("day_m"))
+        seed = _pos(prev.get("day_seed"))
         if prev.get("day") != day or start is None:
             last, last_ts = _pos(prev.get("last_equity")), _parse_ts(prev.get("last_utc"))
             recent = last is not None and last_ts is not None and timedelta(0) <= when - last_ts <= DAY_SEED_MAX_AGE
@@ -527,11 +563,18 @@ def evaluate(settings: Mapping, state: Mapping, env: str, equity: Any, ts: Any, 
                 start, day_m = last, (prev_m if prev_m is not None else m)
             else:
                 start, day_m = eq, m
+            seed = start
             persist = True
         elif day_m is None:
             day_m = m
+        if seed is not None:                   # an unconfirmed high never seeds the day; once confirmed, it counts
+            start = min(seed, hwm)
         new_env = {"hwm": hwm, "hwm_utc": hwm_utc, "day": day, "day_start_equity": start, "last_equity": eq,
                    "last_utc": _iso(when)}
+        if cand is not None:
+            new_env.update({"cand": cand[0], "cand_m": cand[1], "cand_utc": _iso(cand[2]), "cand_n": cand[3]})
+        if seed is not None and seed > start:
+            new_env["day_seed"] = seed
         if b5:
             led = (upd or {}).get("ledger") if upd is not None else None
             new_env.update({"last_account": account, "last_m": m, "manual_known": known, "hwm_m": hwm_m,

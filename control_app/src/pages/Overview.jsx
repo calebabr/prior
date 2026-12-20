@@ -21,6 +21,7 @@ import useRange from '../hooks/useRange.js';
 import useStrategySummary from '../hooks/useStrategySummary.js';
 import { api } from '../services/api.js';
 import BreakerBanner from '../components/BreakerBanner.jsx';
+import ShardShortNotice from '../components/ShardShortNotice.jsx';
 import { BREAKER_ACK_LABEL, breaker409, isTripped } from '../utils/breaker.js';
 import { riskLimit } from '../utils/status.js';
 import { edgeSummary, headlineParts, headlineTotal } from '../utils/overview.js';
@@ -269,6 +270,7 @@ export default function Overview() {
       <SinceCard />
       {status && <Headline state={headlineParts(status)[0]} pnl={head.pnl} range={range} edge={edgeSummary(edge.data)} unconfirmed={unconfirmed} />}
       <BreakerBanner breaker={status && status.breaker} onRestart={onStart} busy={!!busy} />
+      <ShardShortNotice report={status && status.write_report} />
       <StatusCard ref={cardRef} status={status} busy={busy} onStart={onStart} onRunOnce={onRunOnce} unconfirmed={unconfirmed} failed={!status && !!error} />
       <StatusWidget status={status} cardRef={cardRef} unconfirmed={unconfirmed} />
       <ExitBlocked tickers={status && status.exit_blocked} />

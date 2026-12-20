@@ -410,6 +410,7 @@ const BREAKER_SCENARIOS = [
   { id: 'breaker-tripped', routes: ['/', '/settings', '/more', '/activity', '/strategies/arb/controls'] },
   { id: 'breaker-warning', routes: ['/', '/settings'] },
   { id: 'breaker-unreadable', routes: ['/settings'] },
+  { id: 'shard-short', routes: ['/'] },
 ];
 
 for (const scenario of BREAKER_SCENARIOS) {

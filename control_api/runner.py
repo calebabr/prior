@@ -390,6 +390,9 @@ def telemetry_public_factory(env: str):
 
 
 _WRITE_ERRORS_RE = re.compile(r"^write_errors:\s*cancel=(\d{1,6})\s+place=(\d{1,6})\s+paused=([01])\s*$", re.M)
+_SHARD_SHORT_RE = re.compile(r"^shard_short:\s*\S{1,80}\s+shard=(\d{1,3})\s+need=(\d{1,9}\.\d{2})\s+have=(\d{1,9}\.\d{2})\s*$",
+                             re.M)
+SHARD_ALERT_EVERY = timedelta(hours=6)
 _SERIES_CAPPED_RE = re.compile(r"^series_capped:\s*([A-Za-z0-9_.\-]{1,40})\s+exposure=(\S{1,20})\s+cap=(\S{1,20})\s*$",
                                re.M)
 _PAUSED_RE = re.compile(r"^trading_paused\b", re.M)
@@ -427,6 +430,10 @@ def parse_write_report(out: str | None) -> dict:
         rep["series_capped"].append({"series": s.group(1), "exposure": _float_or_none(s.group(2)),
                                      "cap": _float_or_none(s.group(3))})
     rep["series_cap_skipped"] = bool(_CAP_SKIPPED_RE.search(out))
+    short = _SHARD_SHORT_RE.findall(out)[:50]
+    if short:                                   # bids limited by the cash on their market's exchange shard
+        shard, need, have = min(short, key=lambda x: float(x[2]))
+        rep["shard_short"] = {"shard": int(shard), "need": float(need), "have": float(have), "count": len(short)}
     return rep
 
 
@@ -697,6 +704,8 @@ class Runner:
         self._order_alert_utc: datetime | None = None
         self._order_alert_suppressed = 0
         self._paused_alert_utc: datetime | None = None
+        self._shard_alert_utc: datetime | None = None
+        self._shard_short_passes = 0               # passes in a row with bids cut for shard cash
         # UX sprint: fill sources, today P&L cache, alert history + web push, daily summary
         self._maker_oids: dict[str, None] = {}       # journal maker order ids (insertion ordered, bounded)
         self.source_backfill: dict | None = None
@@ -2270,6 +2279,18 @@ class Runner:
                                                    body, priority="high", key=f"order-errors@{iso(now)}")
                 else:
                     self._order_alert_suppressed += 1
+            short = rep.get("shard_short")
+            self._shard_short_passes = self._shard_short_passes + 1 if short else 0
+            # two passes in a row: a single replaced bid can come up short once without anything being wrong
+            if self._shard_short_passes >= 2 and (self._shard_alert_utc is None or now - self._shard_alert_utc >= SHARD_ALERT_EVERY):
+                self._shard_alert_utc = now
+                with contextlib.suppress(Exception):
+                    await self._send_throttled(
+                        "Order errors: not enough cash for this market",
+                        f"The last trading pass ({mode}) reduced or skipped bids: one needed ${short['need']:.2f} and "
+                        f"its Kalshi market group had ${short['have']:.2f}. Kalshi keeps cash for each group of "
+                        "markets separately, so money held for other markets cannot be used until it is moved.",
+                        priority="high", key=f"shard-short@{iso(now)}")
             if rep["paused"]:
                 last = self._paused_alert_utc
                 if last is None or now - last >= PAUSED_ALERT_EVERY:
@@ -3673,7 +3694,8 @@ class Runner:
             if client is None:
                 return "skipped: no prod keys"
         try:
-            cash = float((client.get_balance() or {}).get("balance") or 0) / 100.0
+            balance = client.get_balance() or {}
+            cash = float(balance.get("balance") or 0) / 100.0
         except Exception as e:  # noqa: BLE001
             return f"skipped: balance {type(e).__name__}"
         try:
@@ -3681,6 +3703,9 @@ class Runner:
         except (TypeError, ValueError):
             frac = 0.5
         frac = min(frac, float(self.settings.max_open_frac))
+        why = riskgate.shard_block(client, balance, op.cost, _op_tickers(op))
+        if why:
+            return f"skipped: {why}"
         cap = cash * frac
         if op.cost > cap:
             return f"skipped: cost {op.cost:.2f} > cap {cap:.2f}"

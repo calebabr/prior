@@ -269,7 +269,7 @@ const BREAKER_SCHEMA = {
 const BREAKER_CEILINGS = { drawdown_frac: { min: 0.02, max: 0.3 }, day_loss_frac: { min: 0.01, max: 0.25 } };
 const BREAKER_DEFAULTS = { live_enabled: true, demo_enabled: false, drawdown_frac: 0.15, day_loss_frac: 0.1 };
 
-// Scenario names: breaker-tripped, breaker-warning, breaker-unreadable.
+// Scenario names: breaker-tripped, breaker-warning, breaker-unreadable (and shard-short, in the status below).
 function seedBreaker(scn) {
   const tripped = scn.has('breaker-tripped');
   return {
@@ -538,6 +538,7 @@ function status() {
     recent_passes: recentPasses(),
     // Markets the bot will not rebuy because the owner sold its contracts there (synthetic).
     exit_blocked: exitBlocked(),
+    write_report: readScenario().has('shard-short') ? { cancel: 0, place: 0, shard_short: { shard: 0, need: 4, have: 1.5, count: 2 } } : null,
     // Release handshake + lease (real field names from the API).
     api_version: '2026.10.16-1',
     min_app_version: S.scenario.has('old-app') ? '99.0.0' : '0.1.0',

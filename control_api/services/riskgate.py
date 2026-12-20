@@ -160,3 +160,23 @@ def opposite_set_held(event: Any, kind: Any, held: Mapping[str, Any] | None) -> 
     if held is None or kind not in OPPOSITE_KIND or not isinstance(event, str) or not event:
         return True
     return OPPOSITE_KIND[kind] in (held.get(event) or ())
+
+
+def shard_block(client, balance, cost: float, tickers) -> str | None:
+    """Why a set of `cost` dollars cannot be paid from its market's exchange shard, or None. `balance` is the
+    GET /portfolio/balance body: its total is in cents, `balance_breakdown` lists each shard in dollars, and an order
+    spends only its market's shard. No breakdown, or a market without a shard number: no limit. The market is read
+    only when some shard holds less than `cost`; if that read fails the set is refused."""
+    try:
+        shards = {int(e["exchange_index"]): float(e["balance"]) for e in balance["balance_breakdown"]}
+        if not shards or min(shards.values()) >= float(cost):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        shard = client.get_market(sorted(tickers)[0]).get("exchange_index")
+    except Exception:  # noqa: BLE001
+        return "market shard unreadable"
+    if shard in shards and float(cost) > shards[shard] + 1e-9:
+        return f"shard cash {shards[shard]:.2f} < cost {float(cost):.2f}"
+    return None

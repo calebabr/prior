@@ -779,6 +779,20 @@ class MongoStore(Store):
                                                                 "updated_utc": S.utcnow()}, upsert=True)
         return list(clean)
 
+    # ---- strategy catalog (one doc, so the replace is atomic)
+    async def list_catalog(self) -> list[dict]:
+        doc = await self._c(S.STRATEGY_CATALOG).find_one({"_id": S.CATALOG_ID}, {"_id": 0, "entries": 1})
+        entries = (doc or {}).get("entries")
+        if not isinstance(entries, list):
+            return []
+        return sorted((dict(e) for e in entries if isinstance(e, dict)), key=lambda e: (e.get("order", 0), e.get("id", "")))
+
+    async def replace_catalog(self, entries: list[dict]) -> int:
+        clean = S.prepare_catalog(entries)
+        await self._c(S.STRATEGY_CATALOG).replace_one(
+            {"_id": S.CATALOG_ID}, {"_id": S.CATALOG_ID, "entries": clean, "updated_utc": S.utcnow()}, upsert=True)
+        return len(clean)
+
     # ---- cloud settings
     async def get_cloud_settings(self) -> dict | None:
         return await self._c(S.CLOUD_SETTINGS).find_one({"_id": S.CLOUD_ID}, NO_ID)

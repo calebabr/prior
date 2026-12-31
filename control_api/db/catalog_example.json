@@ -1,0 +1,14 @@
+[
+  {"id": "example-edge-a", "name": "Example edge A", "stage": "live", "tier": 2,
+   "headline": "Stand-in entry: a strategy that is running.",
+   "explainer": "A stand-in example for the public repo. It shows how a running strategy reads in the catalog: what it bets on, why it should work and what the evidence says so far. Real entries are loaded privately by the owner.",
+   "updated": "2026-12-31", "order": 1},
+  {"id": "example-edge-b", "name": "Example edge B", "stage": "testing", "tier": 1,
+   "headline": "Stand-in entry: a candidate being tested.",
+   "explainer": "A stand-in example for a candidate under test. It has a measured inefficiency (tier 1) but no tradable edge yet. The test plan was written down before any result was looked at.",
+   "updated": "2026-12-31", "order": 2},
+  {"id": "example-edge-c", "name": "Example edge C", "stage": "idea", "tier": 0,
+   "headline": "Stand-in entry: an idea not yet tested.",
+   "explainer": "A stand-in example for an early idea. Nothing is measured yet, so it has no tier and it does not trade.",
+   "updated": "2026-12-31", "order": 3}
+]

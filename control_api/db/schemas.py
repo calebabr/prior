@@ -50,6 +50,16 @@ RATE_LIMITS = "rate_limits"
 # updated_utc}. Tickers only, bounded; a missing or older doc reads as empty. Additive: SCHEMA_VERSION stays 1.
 EXIT_BLOCKS = "exit_blocks"
 EXIT_BLOCKS_MAX = 500
+# Strategy catalog (read-only research pipeline / placeholder cards): ONE doc {_id: "catalog", entries, updated_utc}.
+# A single-doc replace is atomic, so a catalog can never be half written. Not a trading collection.
+STRATEGY_CATALOG = "strategy_catalog"
+CATALOG_ID = "catalog"
+CATALOG_MAX = 50
+CATALOG_STAGES = ("idea", "registered", "testing", "candidate", "confirmed", "live_small", "live", "parked", "retired")
+CATALOG_KEYS = ("id", "name", "stage", "tier", "headline", "explainer", "updated", "order")
+_CATALOG_ID_RE = re.compile(r"^[a-z0-9-]{1,40}$")
+_CATALOG_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_HTML_RE = re.compile(r"<[^>]*>|[<>]")
 _EXIT_TICKER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 RATE_LIMIT_KEY_MAX = 64
 RATE_LIMIT_MEMORY_MAX = 20_000            # MemoryStore guard (Atlas expires the docs itself)
@@ -638,3 +648,69 @@ def exit_block_tickers(tickers: Any) -> list[str]:
     except TypeError:
         return []
     return sorted(out)[:EXIT_BLOCKS_MAX]
+
+
+def normalize_catalog_entry(e: Any) -> dict:
+    """Validate one catalog entry (docs: SPRINT_STRATEGY_CATALOG_CONTRACT). Returns a clean new dict with exactly the
+    CATALOG_KEYS; ValueError on unknown keys, bad slug/enum/length, HTML, bad date. Text is stripped."""
+    if not isinstance(e, dict):
+        raise ValueError("catalog entry must be an object")
+    extra = set(e) - set(CATALOG_KEYS)
+    if extra:
+        raise ValueError(f"unknown catalog keys: {sorted(map(str, extra))}")
+    missing = [k for k in CATALOG_KEYS if k not in e]
+    if missing:
+        raise ValueError(f"missing catalog keys: {missing}")
+
+    def text(key: str, maxlen: int) -> str:
+        v = e[key]
+        if not isinstance(v, str):
+            raise ValueError(f"{key} must be a string")
+        v = v.strip()
+        if not v or len(v) > maxlen:
+            raise ValueError(f"{key} must be 1-{maxlen} characters")
+        if _HTML_RE.search(v):
+            raise ValueError(f"{key} must be plain text (no HTML)")
+        return v
+
+    out: dict = {}
+    sid = e["id"]
+    if not isinstance(sid, str) or not _CATALOG_ID_RE.match(sid):
+        raise ValueError("id must match [a-z0-9-]{1,40}")
+    out["id"] = sid
+    out["name"] = text("name", 60)
+    if e["stage"] not in CATALOG_STAGES:
+        raise ValueError(f"stage must be one of {CATALOG_STAGES}")
+    out["stage"] = e["stage"]
+    tier = e["tier"]
+    if isinstance(tier, bool) or not isinstance(tier, int) or tier not in (0, 1, 2):
+        raise ValueError("tier must be 0, 1 or 2")
+    out["tier"] = tier
+    out["headline"] = text("headline", 120)
+    out["explainer"] = text("explainer", 600)
+    upd = e["updated"]
+    if not isinstance(upd, str) or not _CATALOG_DATE_RE.match(upd.strip()):
+        raise ValueError("updated must be an ISO date (YYYY-MM-DD)")
+    try:
+        datetime.strptime(upd.strip(), "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("updated must be a real date") from None
+    out["updated"] = upd.strip()
+    order = e["order"]
+    if isinstance(order, bool) or not isinstance(order, int) or abs(order) > 1_000_000:
+        raise ValueError("order must be an integer")
+    out["order"] = order
+    return out
+
+
+def prepare_catalog(entries: Any) -> list[dict]:
+    """Validate a whole catalog: a list of at most CATALOG_MAX entries with unique ids, sorted by (order, id)."""
+    if not isinstance(entries, (list, tuple)):
+        raise ValueError("catalog must be a list")
+    if len(entries) > CATALOG_MAX:
+        raise ValueError(f"at most {CATALOG_MAX} catalog entries")
+    out = [normalize_catalog_entry(e) for e in entries]
+    ids = [e["id"] for e in out]
+    if len(set(ids)) != len(ids):
+        raise ValueError("duplicate catalog id")
+    return sorted(out, key=lambda e: (e["order"], e["id"]))

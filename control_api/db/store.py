@@ -405,6 +405,16 @@ class Store(abc.ABC):
         serve as "previous" once. ``key`` is an opaque hashed id (no raw IP / username). ValueError on bad input."""
         raise NotImplementedError("ratelimit_hit")
 
+    # ---- strategy catalog (read-only research pipeline; not abstract: a store without it reads as empty)
+    async def list_catalog(self) -> list[dict]:
+        """Catalog entries sorted by (order, id), no _id. Empty when none was loaded."""
+        return []
+
+    async def replace_catalog(self, entries: list[dict]) -> int:
+        """Validate (schemas.normalize_catalog_entry, max 50, unique ids) and atomically replace the whole catalog.
+        Returns the count. ValueError on bad input leaves the stored catalog untouched."""
+        raise NotImplementedError("replace_catalog")
+
     # ---- counted upserts (not abstract). (new, changed existing); changed is None when a store cannot tell, and
     # callers then treat the write as a change. Same writes as upsert_fills / upsert_settlements.
     async def upsert_fills_counted(self, fills: Iterable[dict]) -> tuple[int, int | None]:
@@ -544,6 +554,7 @@ class MemoryStore(Store):
         self._lock = asyncio.Lock()
         self._state: dict | None = None
         self._cloud: dict | None = None
+        self._catalog: list[dict] = []
         self._exit_blocks: dict[str, dict] = {}       # env -> {tickers, updated_utc}
         self._config_versions: list[dict] = []
         self._heartbeats: list[dict] = []
@@ -1216,6 +1227,16 @@ class MemoryStore(Store):
         async with self._lock:
             self._exit_blocks[env] = {"tickers": list(clean), "updated_utc": S.utcnow()}
         return list(clean)
+
+    # ---- strategy catalog
+    async def list_catalog(self) -> list[dict]:
+        return [dict(e) for e in self._catalog]
+
+    async def replace_catalog(self, entries: list[dict]) -> int:
+        clean = S.prepare_catalog(entries)               # validates everything before anything is replaced
+        async with self._lock:
+            self._catalog = clean
+        return len(clean)
 
     # ---- shared rate-limit counters
     async def ratelimit_hit(self, key: str, window_index: int, window_s: float) -> tuple[int, int]:

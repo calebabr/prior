@@ -28,6 +28,7 @@ Database name: `kalshi_control` (`MONGODB_DB`). The URI comes only from `setting
 |---|---|---|
 | `state` | `_id:"bot"`: `desired` (`running`\|`stopped`), `mode` (`demo`\|`live`), `arb_desired` (`running`\|`stopped`), `arb_mode` (`demo`\|`live`), `updated_utc`, `updated_by`. Defaults on first write: stopped, demo, stopped, demo. `get_state` fills in defaults for fields an older doc lacks. A single `set_state(desired="stopped", arb_desired="stopped")` stops both strategies in one atomic write. | none |
 | `cloud_settings` | `_id:"cloud"`: `keepalive_minutes, pinger_minutes, pinger_enabled, silent_alert_minutes, cronjob_job_id, pinger_sync {ok, ts, error}, updated_utc, updated_by`. Defaults are in `schemas.DEFAULT_CLOUD_SETTINGS`. The store does not merge them in on read. | none |
+| strategy_catalog | ONE doc `_id:"catalog"`: `entries` (list of `{id, name, stage, tier, headline, explainer, updated, order}`, max 50, validated by `schemas.normalize_catalog_entry`), `updated_utc`. `replace_catalog` is a single-doc replace, so it is atomic. `list_catalog` returns entries by (order, id). Read-only research pipeline data; stand-in examples in `catalog_example.json` (seeded). Not in `COLLECTIONS` (no fixture file). | none |
 | `config_versions` | `{version, ts, by, before, after}`. The current config is the `after` with the highest version. | unique `version` |
 | `heartbeats` | `{ts, ok, error?, duration_s, mode, desired, quotes}` | TTL 180 d on `ts` |
 | `journal_rows` | The CSV fields `utc, event, ticker, side, price, count, cost, cell, note` (stored as given, normally strings), plus `row_hash` and `ts`, which is parsed from `utc` | unique `row_hash`; TTL 180 d on `ts` (also serves `ts` desc sorts); `(event, ts desc)` |
@@ -61,6 +62,7 @@ These numbers are uncompressed and include indexes. WiredTiger compression makes
 | fills | ~400 B | tens/day | <3 MB |
 | settlements | ~300 B | ~10/day | <1 MB |
 | arb_opportunities | ~700 B | a few/day (sightings are collapsed, so a stale book that is re-seen every 15 s keeps one doc) | <2 MB; worst case, if the book changes every poll: 5,760/day, which is 4 MB/day, about 180 MB at the 45-day TTL |
+| strategy_catalog | ~1 KB per entry, one doc | rare (owner loads) | <0.1 MB |
 | periods, cash_flows | ~250 B | a handful per month (no TTL) | <0.1 MB/yr |
 | audit_log | ~300 B | <100/day (no TTL) | ~5 MB/yr |
 | config_versions, monitor_summaries, others | KB | rare | <1 MB |

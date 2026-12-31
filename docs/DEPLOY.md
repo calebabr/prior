@@ -249,6 +249,13 @@ Use this for a clean performance window (for example Period 2).
 - New optional Render env var: `HEALTHCHECKS_PING_URL` (secret, see `deploy/env.example`). The app pings it after each keep-awake cycle (plain URL when healthy, `/fail` when the bot is running but has produced no pass for `silent_alert_minutes`); a stopped bot never raises a false alarm.
 - **Load tests:** `docs/load-tests/README.md` (local run needs no accounts; the remote form runs only against a demo-only deploy with `--confirm-demo`). Run it again after each large release (it refuses a live-capable deploy).
 
+## Loading the strategy catalog (optional, app-only)
+The Pipeline page lists strategy ideas from a JSON file you keep privately (a list of entries; see `control_api/db/catalog_example.json` for the shape). Maximum 50 entries.
+1. Check the file: `python -m control_api.tools.load_catalog <file.json> --dry-run` (validates only, touches nothing).
+2. Load it: set `MONGODB_URI` and `MONGODB_DB` in your shell for this one command only, then run `python -m control_api.tools.load_catalog <file.json>`. It replaces the whole catalog atomically and prints the count. The loader never reads env files or prints the connection string.
+- Stages: idea, registered, testing, candidate, confirmed, live_small, live, parked, retired. Tiers: 0 none, 1 measured inefficiency, 2 tradable edge.
+- Placeholders never trade. Nothing here starts the bot; to stop it, use the app's Stop button (last resort: suspend the service in Render, or `stop_maker.ps1` on the desktop).
+
 ## Emergency stop without the app
 
 Use if the app, Vercel or your phone login is unavailable.

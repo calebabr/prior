@@ -16,6 +16,7 @@ The red **Stop** button is in the header on every page. One tap plus one confirm
 Bottom tabs: **Home, Strategies, Performance, Activity, More**. On a wide screen the same pages are in a sidebar. Old links `/markets` (Maker Controls) and `/arb` (Arbitrage) still work.
 - **Home:** status and Stop/Start (Start needs 2FA), one total P&L (Maker + Arbitrage) with a 7 days / 30 days / This period control, today's line, a row per strategy, and what changed since your last visit. Manual trades are on their own line and not in the total.
 - **Strategies:** a card per strategy. Each strategy page has **Overview** (state, Stop, Turn on/off, latest activity), **Results** (P&L, fills, fill quality, executed sets) and **Controls** (pause or resume a market, mode, settings; all need 2FA, Go live also needs typing LIVE). The strategy cells are read-only.
+- **Research Pipeline** (Strategies > Pipeline): every strategy idea grouped by stage, with a stage chip and a tier note. Read-only; a placeholder never trades.
 - **Performance:** All strategies table, **Analytics** (Summary, Edge, Execution, Trades, Ledger, Scorecard), **Shadow Estimate** and **Periods**.
 - **Activity:** recent orders and fills, filter chips (All, Maker, Arbitrage, You).
 - **More:** System (Health, Server, Mode, Logs), You (Account, Settings, Alerts), Help (Terminology).

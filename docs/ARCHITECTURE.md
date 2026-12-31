@@ -74,6 +74,8 @@ All four change only with fresh 2FA.
 
 **Lease expiry.** The lease expiry shown by status follows each renew (it previously showed "due now").
 
+**Strategy catalog.** The `strategy_catalog` collection (one document, up to 50 entries) feeds the read-only `GET /api/catalog` and the Pipeline page. It is intentionally not in `schemas.COLLECTIONS` (no fixture file), and placeholders never enter the trading strategy registry.
+
 **Periods and cash flows.** Collections `periods` and `cash_flows` (see `control_api/db/README.md`). Period 1 ("Demo Period 1", id `p1`) is implicit: it starts at the beginning of data and ends at the first marker; each marker starts the next period. Money in or out is recorded as a cash-flow event beside P&L, never netted into it. Attribution is by FILL date: a fill in Period 1 that settles in Period 2 counts toward Period 1, and open positions stay with the period of their fill. Period reads are filters only; Stop never touches them. Store methods: `add_period`, `list_periods`, `add_cash_flow`, `list_cash_flows(since, until)`, `delete_cash_flow`, plus `arb_spend_since` (server-side sum of executed arbitrage spend).
 
 **Live gates snapshot (S-19).** Whether production keys and `KALSHI_LIVE_CONFIRM` are present is read once at startup into `Settings.prod_keys_present` / `live_confirm_ok`. `Runner.live_allowed()` reads only that snapshot, so a demo pass (which temporarily swaps env variables) can never make the gate look open. Arb execution re-checks it immediately before `arb_scanner.execute`. Changing the env on Render restarts the service, so the snapshot cannot go stale.

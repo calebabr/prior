@@ -204,6 +204,9 @@ verified within the last few minutes. Request and response details for the perio
 - `GET /api/arb`, `PUT /api/arb` – Scanner state and settings: log-only, demo-execute, caps (write: fresh 2FA)
 - `GET /api/arb/opportunities` – Recent opportunities and what the risk gate did with each
 
+### Strategy catalog
+- `GET /api/catalog`: read-only list of strategy ideas by stage plus the strategies that trade; shown on the Strategies > Pipeline page. Loaded by `python -m control_api.tools.load_catalog` (see `docs/DEPLOY.md`).
+
 ### Analytics, periods and money
 - `GET /api/analytics/summary`, `/api/analytics/ledger`, `/api/analytics/scorecard`, `/api/analytics/trades`, `/api/analytics/my-trades`, `/api/analytics/trades.csv` –
   Results, fills and fill quality, with CSV export

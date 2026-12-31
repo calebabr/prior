@@ -113,6 +113,14 @@ Kalshi fills carry the side a fill gains, never the side sold, and `action` is n
   - Fail safe: a failed, slow or truncated read keeps the last known set as well (logged, type names only); other markets trade normally.
   - Known limits: a bot bid resting when you sell can still fill before the watcher cancels it (about a minute, at most the next pass). A market whose settlement never reaches the stored settlements (for example one the account no longer held when it settled, if Kalshi lists no settlement for it) stays blocked and listed until the set's 500-ticker bound pushes it out.
 
+## Strategy catalog (`GET /api/catalog`, read-only)
+- Auth: same as `GET /api/strategies` (signed-in session, no 2FA). It never writes and touches no trading, config or Stop path.
+- Response: `{entries, trading, stages, updated}`. `entries` are the placeholder ideas (`id, name, stage, tier, headline, explainer, updated, order`), `trading` are the strategies the bot actually runs (maker, arbitrage) with the same fields plus `color`, `stages` is the ordered stage list, `updated` the newest entry date.
+- Stages: idea, registered, testing, candidate, confirmed, live_small, live, parked, retired. Tier: 0 none, 1 measured inefficiency, 2 tradable edge.
+- Errors: 401 not signed in; 503 `store_unavailable` if the database does not answer within 8 s.
+- Placeholders never trade and are never added to the strategy registry that drives orders and P&L.
+- Example: `curl "$API/api/catalog" -H "Authorization: Bearer <TOKEN>"`
+
 ## Other
 - `POST /api/bot/start`: 409 `invalid_config: <reasons>` if the reloaded config fails validation (the bot stays stopped). To stop: `POST /api/bot/stop` or the app's Stop button (no 2FA).
 - `GET /api/status`: new `write_report` `{cancel, place, paused, series_capped, utc, mode}` or null; `lease_expires_at` follows each renew.

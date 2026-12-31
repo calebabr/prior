@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased - Research Pipeline page (app only, no trading change)
+- New Strategies > Pipeline page lists strategy ideas by stage (idea to live) with stage chips and a tier note, plus placeholder cards. New read-only `GET /api/catalog`. Owner loads entries with `python -m control_api.tools.load_catalog`. Placeholders never trade.
+
 ## Unreleased - Loss breaker checks your own trades before it trips
 - Fix: the loss breaker could trip on a loss from a market only you traded when that market settled shortly before the check, because its newest fills were not copied yet. Before it trips, the breaker now copies the latest fills (waiting a few seconds if the change was very recent) and checks again.
 - A real bot loss still trips. If the fills copy fails, is slow or cannot be read, the trip stands; the extra check adds at most about 15 seconds. Stop never waits for it.

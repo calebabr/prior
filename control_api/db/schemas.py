@@ -675,7 +675,7 @@ def normalize_catalog_entry(e: Any) -> dict:
 
     out: dict = {}
     sid = e["id"]
-    if not isinstance(sid, str) or not _CATALOG_ID_RE.match(sid):
+    if not isinstance(sid, str) or not _CATALOG_ID_RE.fullmatch(sid):
         raise ValueError("id must match [a-z0-9-]{1,40}")
     out["id"] = sid
     out["name"] = text("name", 60)
@@ -689,7 +689,7 @@ def normalize_catalog_entry(e: Any) -> dict:
     out["headline"] = text("headline", 120)
     out["explainer"] = text("explainer", 600)
     upd = e["updated"]
-    if not isinstance(upd, str) or not _CATALOG_DATE_RE.match(upd.strip()):
+    if not isinstance(upd, str) or not _CATALOG_DATE_RE.fullmatch(upd.strip()):
         raise ValueError("updated must be an ISO date (YYYY-MM-DD)")
     try:
         datetime.strptime(upd.strip(), "%Y-%m-%d")

@@ -4,8 +4,7 @@
 
 The file is a JSON list of catalog entries (or {"entries": [...]}). Each entry is validated by
 `schemas.normalize_catalog_entry`; `--dry-run` validates only and touches no store. Without it the whole catalog
-is replaced atomically in the configured store (MONGODB_URI / MONGODB_DB from the environment, else `.env.local`
-at the repo root) and the count is printed. The real entries stay in a private file; this repo ships only
+is replaced atomically in the configured store (MONGODB_URI / MONGODB_DB from the environment only; set them for this one command) and the count is printed. The real entries stay in a private file; this repo ships only
 stand-in examples. Never prints the connection string.
 """
 from __future__ import annotations
@@ -20,19 +19,7 @@ from types import SimpleNamespace
 
 from control_api.db import schemas as S
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_ENTRIES = 50
-
-
-def _env_local(path: Path) -> dict:
-    out: dict[str, str] = {}
-    if path.is_file():
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                out[k.strip()] = v.strip().strip('"').strip("'")
-    return out
 
 
 def load_entries(path: Path) -> list[dict]:
@@ -64,12 +51,11 @@ def load_entries(path: Path) -> list[dict]:
 
 
 async def _replace(entries: list[dict]) -> int:
-    env = _env_local(REPO_ROOT / ".env.local")
-    uri = os.environ.get("MONGODB_URI") or env.get("MONGODB_URI")
+    uri = os.environ.get("MONGODB_URI")
     if not uri:
-        raise ValueError("MONGODB_URI is not set (environment or .env.local)")
+        raise ValueError("MONGODB_URI is not set in the environment (set it for this one command only)")
     from control_api.db import get_store
-    db = os.environ.get("MONGODB_DB") or env.get("MONGODB_DB")
+    db = os.environ.get("MONGODB_DB")
     store = get_store(SimpleNamespace(store="mongo", mongodb_uri=uri, mongodb_db=db))
     try:
         return await store.replace_catalog(entries)

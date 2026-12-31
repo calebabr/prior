@@ -785,7 +785,13 @@ class MongoStore(Store):
         entries = (doc or {}).get("entries")
         if not isinstance(entries, list):
             return []
-        return sorted((dict(e) for e in entries if isinstance(e, dict)), key=lambda e: (e.get("order", 0), e.get("id", "")))
+        clean: list[dict] = []
+        for e in entries[:50]:  # re-check on read: only known keys and valid values reach the API
+            try:
+                clean.append(S.normalize_catalog_entry(e))
+            except ValueError:
+                continue
+        return sorted(clean, key=lambda e: (e.get("order", 0), e.get("id", "")))
 
     async def replace_catalog(self, entries: list[dict]) -> int:
         clean = S.prepare_catalog(entries)

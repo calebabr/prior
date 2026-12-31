@@ -105,3 +105,13 @@ async def test_example_file_and_seed(store):
     got = await store.list_catalog()
     assert [e["order"] for e in got] == [1, 2, 3]
     assert all(e["name"].startswith("Example edge") for e in got)
+
+
+def test_id_with_trailing_newline_is_rejected():
+    entry = {"id": "abc\n", "name": "A", "stage": "idea", "tier": 0, "headline": "h", "explainer": "e",
+             "updated": "2026-12-31", "order": 1}
+    try:
+        S.normalize_catalog_entry(entry)
+        assert False, "trailing newline must be rejected"
+    except ValueError:
+        pass

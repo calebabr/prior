@@ -50,6 +50,7 @@ def test_load_replaces_in_store(tmp_path, capsys):
 
 def test_no_uri_is_clean_error(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("MONGODB_URI", raising=False)
-    monkeypatch.setattr(lc, "REPO_ROOT", tmp_path)
+    (tmp_path / ".env.local").write_text("MONGODB_URI=mongodb://example.invalid/x"+chr(10))
+    monkeypatch.chdir(tmp_path)  # an env file next to the command is never read
     assert lc.main([_write(tmp_path, [GOOD])]) == 2
     assert "MONGODB_URI" in capsys.readouterr().err

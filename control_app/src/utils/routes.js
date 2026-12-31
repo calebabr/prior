@@ -42,6 +42,7 @@ export const ROUTE_TITLES = [
   { path: '/', title: 'Home' },
   { path: '/strategies', title: 'Strategies' },
   ...strategyTitles,
+  { path: '/strategies/pipeline', title: 'Research Pipeline', parent: '/strategies' },
   { path: '/performance', title: 'Performance' },
   { path: '/performance/periods', title: 'Periods', parent: '/performance' },
   { path: '/analytics', title: 'Analytics', parent: '/performance' },
@@ -158,7 +159,10 @@ export const MORE_GROUPS = [
   {
     id: 'help',
     label: 'Help',
-    items: [{ path: '/terminology', label: 'Terminology', blurb: 'Plain-language glossary' }],
+    items: [
+      { path: '/strategies/pipeline', label: 'Research Pipeline', blurb: 'Where each strategy idea stands' },
+      { path: '/terminology', label: 'Terminology', blurb: 'Plain-language glossary' },
+    ],
   },
 ];
 

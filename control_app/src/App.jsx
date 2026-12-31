@@ -17,6 +17,7 @@ import ErrorBoundary from './components/ErrorBoundary.jsx';
 import Login from './pages/Login.jsx';
 import Overview from './pages/Overview.jsx';
 import Strategies from './pages/Strategies.jsx';
+import Pipeline from './pages/Pipeline.jsx';
 import StrategyPage from './pages/strategy/StrategyPage.jsx';
 import Performance from './pages/Performance.jsx';
 import PerformancePeriods from './pages/PerformancePeriods.jsx';
@@ -71,6 +72,7 @@ function SignedIn() {
             <Routes>
               <Route path="/" element={<Overview />} />
               <Route path="/strategies" element={<Strategies />} />
+              <Route path="/strategies/pipeline" element={<Pipeline />} />
               <Route path="/strategies/:id" element={<StrategyPage view="overview" />} />
               <Route path="/strategies/:id/results" element={<StrategyPage view="results" />} />
               <Route path="/strategies/:id/controls" element={<StrategyPage view="controls" />} />

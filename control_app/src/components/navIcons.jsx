@@ -10,6 +10,7 @@ const ICONS = {
   '/strategies': IconMarkets,
   '/strategies/maker': IconMarkets,
   '/strategies/arb': IconArb,
+  '/strategies/pipeline': IconAnalytics,
   '/performance': IconAnalytics,
   '/performance/periods': IconAnalytics,
   '/analytics': IconAnalytics,

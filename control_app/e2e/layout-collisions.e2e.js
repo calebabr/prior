@@ -46,6 +46,10 @@ const routes = [
   { path: '/analytics', label: '/analytics#returns-week', returns: 'Week' },
   { path: '/analytics', label: '/analytics#returns-month', returns: 'Month' },
   { path: '/performance/analysis', label: '/performance/analysis (reserved)' },
+  // Strategy catalog: the Coming up section (below the real cards) scrolled into view, and the Research Pipeline page
+  // with every row expanded (the collapsed page is scanned as /strategies/pipeline from the route table).
+  { path: '/strategies', label: '/strategies#coming-up', scrollTo: '[data-testid=pipeline-link]' },
+  { path: '/strategies/pipeline', label: '/strategies/pipeline (expanded)', expandAll: '.pipe-toggle' },
   // Day view: today, and a past day (what a bar tap opens). Home carries the Today card (scanned as '/').
   { path: `/performance/day/${localDate(0)}`, label: '/performance/day/:date (today)' },
   { path: `/performance/day/${localDate(-3)}`, label: '/performance/day/:date (past)' },
@@ -328,6 +332,16 @@ for (const theme of THEMES) {
           const radio = page.getByRole('radio', { name: route.returns, exact: true }).first();
           await radio.scrollIntoViewIfNeeded();
           await radio.click();
+          await page.waitForTimeout(250);
+        } else if (route.expandAll) {
+          await page.evaluate(() => window.scrollTo(0, 0));
+          await page.locator(route.expandAll).first().waitFor();
+          for (const t of await page.locator(route.expandAll).all()) await t.click();
+          await page.waitForTimeout(250);
+        } else if (route.scrollTo) {
+          const target = page.locator(route.scrollTo).first();
+          await target.waitFor();
+          await target.scrollIntoViewIfNeeded();
           await page.waitForTimeout(250);
         } else {
           await page.evaluate(() => window.scrollTo(0, 0));

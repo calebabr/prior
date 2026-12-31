@@ -1,0 +1,58 @@
+/* Strategy catalog: stage chips, tier mark, placeholder cards ("Coming up"), the Research Pipeline page.
+   Tokens (--sp-*, --fs-*, --tap, --border, --muted ...) come from index.css. Hairlines, no heavy cards. */
+
+.hub-section-title {
+  margin: var(--sp-5) 0 var(--sp-1); color: var(--muted); font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.04em;
+}
+.tier-mark { color: var(--muted); font-size: var(--fs-xs); font-weight: 500; white-space: nowrap; }
+
+/* Real strategy card: the stage chip sits on its own line under the name row. */
+.strategy-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin: 0 0 var(--sp-1); padding-left: calc(8px + var(--sp-2)); }
+
+/* ---------- placeholder cards ---------- */
+.placeholder-list { display: grid; gap: var(--sp-3); margin-top: var(--sp-2); }
+@media (min-width: 768px) { .placeholder-list { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.placeholder-card {
+  padding: var(--sp-3) var(--sp-4); border: 1px dashed var(--border-strong); border-radius: var(--r-md);
+  color: var(--text); background: transparent;
+}
+.placeholder-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-1) var(--sp-3); }
+.placeholder-name { flex: 1 1 8ch; min-width: 0; margin: 0; font-size: var(--fs-lg); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.placeholder-chips { display: inline-flex; align-items: center; gap: var(--sp-2); flex: 0 0 auto; }
+.placeholder-headline { margin: var(--sp-2) 0 0; color: var(--muted); font-size: var(--fs-md); }
+.catalog-degraded { margin-top: var(--sp-4); }
+
+/* Row on the hub that opens the pipeline page. */
+.pipeline-link { margin-top: var(--sp-5); }
+
+/* ---------- Research Pipeline page ---------- */
+.pipe-intro { margin: 0 0 var(--sp-2); }
+.pipe-group:first-child .hub-section-title { margin-top: var(--sp-3); }
+.pipe-count { margin-left: var(--sp-1); color: var(--muted); font-weight: 500; }
+.pipe-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.pipe-row { border-bottom: 1px solid var(--border); }
+.pipe-toggle {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); width: 100%;
+  min-height: var(--tap-lg); padding: var(--sp-3) 0; font: inherit; color: var(--text); text-align: left;
+  background: transparent; border: 0; cursor: pointer;
+}
+.pipe-toggle:hover { background: color-mix(in srgb, var(--accent) 5%, transparent); }
+.pipe-main { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; flex: 1 1 auto; }
+.pipe-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2); min-width: 0; }
+.pipe-name { font-size: var(--fs-lg); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.pipe-headline { color: var(--muted); font-size: var(--fs-md); overflow-wrap: anywhere; }
+.pipe-chevron { display: flex; flex: 0 0 auto; color: var(--muted); transition: transform var(--ease); }
+.pipe-row.is-open .pipe-chevron { transform: rotate(90deg); }
+.pipe-body { padding: 0 0 var(--sp-4); }
+.pipe-explainer { margin: 0; font-size: var(--fs-md); line-height: 1.5; overflow-wrap: anywhere; }
+.pipe-link { display: inline-flex; align-items: center; min-height: var(--tap); margin-top: var(--sp-2); }
+
+.pipe-legend { margin-top: var(--sp-5); }
+.pipe-defs { margin: 0 0 var(--sp-3); }
+.pipe-def { display: flex; align-items: baseline; gap: var(--sp-3); padding: var(--sp-2) 0; border-top: 1px solid var(--border); }
+.pipe-def dt { flex: 0 0 8.5rem; min-width: 0; }
+.pipe-def dd { flex: 1 1 auto; min-width: 0; margin: 0; color: var(--muted); font-size: var(--fs-sm); }
+
+/* Strategy overview: what this strategy does, in plain words. */
+.strat-explainer { margin: var(--sp-2) 0 var(--sp-3); }
+.strat-explainer p { margin: 0; color: var(--muted); font-size: var(--fs-md); line-height: 1.5; }

@@ -397,6 +397,8 @@ export const api = {
   // Shell (UX contract section 5): strategy registry (names + colours) and the What's New feed.
   // Both return a plain array (a {strategies: [...]} / {entries: [...]} wrapper is tolerated).
   getStrategies: () => request('GET', '/api/strategies').then((d) => (Array.isArray(d) ? d : (d && d.strategies) || [])),
+  // Strategy catalog (read-only): { entries, trading, stages, updated }. Ideas and where each stands, plus what trades.
+  getCatalog: () => request('GET', '/api/catalog'),
   getChangelog: () => request('GET', '/api/changelog').then((d) => (Array.isArray(d) ? d : (d && d.entries) || [])),
 
   // FE-Settings (UX contract section 5)

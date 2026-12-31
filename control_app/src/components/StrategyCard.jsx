@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
 import Chip from './Chip.jsx';
+import { StageChip } from './StageChip.jsx';
 import { IconChevron } from './Icons.jsx';
 import { DASH, NA_TITLE, formatAgo, formatMoney, formatReturn } from '../utils/format.js';
 import '../styles/nav.css';
@@ -33,12 +34,13 @@ function Fig({ value, fmt, signed = false }) {
 /**
  * One row of the Strategies hub (and the Home strategy list): a strategy's colour dot, short name, run state,
  * P&L and return for the chosen range, open cost, and its last action. The whole card is one link to the
- * strategy page. `strategy` is an item of useStrategySummary().strategies.
+ * strategy page. `strategy` is an item of useStrategySummary().strategies. `stage` (optional) is the catalog stage
+ * (idea ... live): a second chip under the name, beside the run-state chip. Demo is a mode, not a stage.
  * Only P&L is coloured green / red; open cost and exposure are always plain text. The strategy colour is the
  * 8 px dot only, never text.
  *   <StrategyCard strategy={s} rangeText="30 days" />
  */
-export default function StrategyCard({ strategy: s, rangeText, unconfirmed = false }) {
+export default function StrategyCard({ strategy: s, rangeText, unconfirmed = false, stage = null }) {
   const old = unconfirmed && s.state !== 'unknown'; // the run state may no longer be true
   const running = s.mode === 'log-only' ? 'accent' : s.mode !== 'live' ? 'warn' : 'ok';
   const tone = old ? 'muted' : s.state === 'running' ? running : TONE[s.state] || 'muted';
@@ -57,6 +59,11 @@ export default function StrategyCard({ strategy: s, rangeText, unconfirmed = fal
           <IconChevron />
         </span>
       </div>
+      {stage && (
+        <div className="strategy-meta">
+          <StageChip stage={stage} />
+        </div>
+      )}
       <dl className="strategy-figures">
         <div className="strategy-figure">
           <dt>{rangeText ? `Settled P&L, ${rangeText}` : 'Settled P&L'}</dt>

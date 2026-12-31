@@ -10,6 +10,7 @@
 
 import { MOCK_CELLS, mockLedger, mockScorecard, mockArbSummary, analyticsSummary, analyticsTrades, analyticsTradesCsv, mockReturns, mockReturnsFills, mockMyTrades, mockTradeNote, MOCK_SOLD_TICKER } from './mockAnalytics.js';
 import { mockDay } from './mockDay.js';
+import { catalogReply } from './mockCatalog.js';
 import { activityFills, decorateActivity, resetMockUx, uxRoute } from './mockUx.js';
 
 const SERIES = ['KXDEMOA', 'KXDEMOB', 'KXDEMOC', 'KXDEMOD', 'KXDEMOE', 'KXDEMOF'];
@@ -792,6 +793,7 @@ async function route(method, url, headers, body) {
     return reply(200, status());
   }
   if (method === 'GET' && p === '/api/strategies') return reply(200, STRATEGY_LIST);
+  if (method === 'GET' && p === '/api/catalog') return reply(...catalogReply(S.scenario));
   // --- FE-Overview mocks (items 30, Y2): since-last-visit summary and open positions by source ---
   if (method === 'GET' && p === '/api/since') {
     return reply(200, { fills: 3, settled: 2, pnl_change: 1.4, since: q.get('ts') });
